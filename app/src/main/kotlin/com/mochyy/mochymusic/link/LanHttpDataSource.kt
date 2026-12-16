@@ -35,7 +35,7 @@ class LanHttpDataSource private constructor(
     override fun open(dataSpec: DataSpec): Long {
         val uri = dataSpec.uri
         val moduleStream = isModuleLanHttp(uri)
-        if (!moduleStream && !isLanPhoneFileUrl(uri)) {
+        if (!moduleStream && !isLanPhoneFileUrl(uri) && !isRoomSongUrl(uri)) {
             val upstream = fallbackFactory.createDataSource()
             delegate = upstream
             return upstream.open(dataSpec)
@@ -131,6 +131,13 @@ class LanHttpDataSource private constructor(
                 val addrs = InetAddress.getAllByName(host)
                 addrs.isNotEmpty() && addrs.all(ModuleUrlGuard::isLanTarget)
             }.getOrDefault(false)
+        }
+
+        internal fun isRoomSongUrl(uri: Uri): Boolean {
+            if (!uri.scheme.equals("http", ignoreCase = true)) return false
+            if (uri.path?.startsWith(com.mochyy.mochymusic.together.local.RoomSongs.Path) != true) return false
+            val host = uri.host?.removePrefix("[")?.removeSuffix("]")?.substringBefore('%') ?: return false
+            return runCatching { InetAddress.getAllByName(host).all { LanHttpClient.isPrivateLanAddress(it) } }.getOrDefault(false)
         }
 
         internal fun isLanPhoneFileUrl(uri: Uri): Boolean {

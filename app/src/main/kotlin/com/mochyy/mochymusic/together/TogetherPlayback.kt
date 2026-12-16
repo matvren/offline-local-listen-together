@@ -14,6 +14,7 @@ import com.mochyy.mochymusic.models.MediaMetadata
 import com.mochyy.mochymusic.playback.PlayerConnection
 import com.mochyy.mochymusic.playback.queues.ListQueue
 import com.mochyy.mochymusic.social.SharedTrack
+import com.mochyy.mochymusic.together.local.RoomSongs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -84,6 +85,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
         connection = conn
         latency = OutputLatency(conn.service)
         conn.service.roomMode.value = true
+        if (together.room.value?.local == true) RoomSongs.opener = conn.service::openRoomSong
         conn.service.roomGuestMode.value = !isHost
         val player = { conn.player }
         val roomListener = object : Player.Listener {
@@ -175,6 +177,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
             conn.service.roomSpeedNudge.value = 1f
             conn.service.roomMode.value = false
             conn.service.roomGuestMode.value = false
+            conn.service.dropRoomSongCache()
         }
         listOf(driftJob, heartbeatJob, startJob, readyJob, barrierWatchdogJob).forEach { it?.cancel() }
         connection = null
@@ -206,7 +209,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
             if (roomState.track == null && currentItem != null) {
                 hostSongChanged(currentItem, fromTransition = false)
             } else {
-                lastHostMediaId = roomState.track?.yt ?: currentItem?.mediaId
+                lastHostMediaId = currentItem?.mediaId ?: roomState.track?.yt
             }
             return
         }
@@ -229,7 +232,8 @@ internal class TogetherPlayback(private val together: Together, private val scop
         startJob?.cancel()
         readyJob?.cancel()
         if (isHost) {
-            waitReadyThenSend(rev, expectedMediaId = track.yt)
+            // an imported file is shared under another id than the host's own player knows it by
+            waitReadyThenSend(rev, expectedMediaId = lastHostMediaId)
             return
         }
         if (load(track, positionMs, playWhenReady = false)) {
@@ -319,6 +323,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
     fun onNext(track: SharedTrack?) {
         // guests warm the next song while this one plays, so the switch doesn't wait on the network
         val id = track?.yt ?: return
+        if (together.room.value?.local == true) return
         if (!isHost) connection?.service?.warmRoomNext(id)
     }
 
@@ -355,7 +360,10 @@ internal class TogetherPlayback(private val together: Together, private val scop
 
     private fun hostSongChanged(mediaItem: MediaItem, fromTransition: Boolean) {
         val conn = connection ?: return
-        val track = trackOf(mediaItem, conn.mediaMetadata.value) ?: return together.problem(RoomProblem.CantPlay)
+        var track = trackOf(mediaItem, conn.mediaMetadata.value) ?: return together.problem(RoomProblem.CantPlay)
+        if (together.room.value?.local == true) {
+            track = track.copy(yt = RoomSongs.offer(mediaItem.mediaId, mediaItem.localConfiguration?.uri))
+        }
         startJob?.cancel()
         readyJob?.cancel()
         barrierWatchdogJob?.cancel()
@@ -492,6 +500,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
             return false
         }
         val clampedPos = clampRoomPosition(positionMs, androidx.media3.common.C.TIME_UNSET, track.durationMs)
+        if (together.room.value?.local == true && !isHost) conn.service.dropRoomSongCache(keepId = track.yt)
         loadingTrackId = track.yt
         loadingStartedAt = SystemClock.elapsedRealtime()
         quiet()
@@ -533,6 +542,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
 
     private fun mediaItemOf(track: SharedTrack): MediaItem? {
         val id = track.yt ?: return null
+        if (together.room.value?.local == true && !isHost) RoomSongs.expect(id)
         return MediaMetadata(
             id = id,
             title = track.title,

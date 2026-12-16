@@ -47,6 +47,7 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
+import com.mochyy.mochymusic.together.local.RoomSongs
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR
 import androidx.media3.datasource.cache.Cache
@@ -4641,6 +4642,9 @@ class MusicService :
             // a song streamed from the linked phone goes to the phone's address as it is
             if (mediaId.startsWith(com.mochyy.mochymusic.link.PhoneFiles.CacheKeyPrefix)) return@Factory dataSpec
 
+            // a room's song comes straight from the host phone
+            if (mediaId.startsWith(RoomSongs.CacheKeyPrefix)) return@Factory dataSpec
+
             val shouldBypassCache = bypassCacheForQualityChange.contains(mediaId)
 
             val scheme = dataSpec.uri.scheme
@@ -5810,7 +5814,7 @@ class MusicService :
     // an imported file, a download or a song on the linked phone: it starts at once with nothing to fetch
     private fun onThePhone(mediaId: String): Boolean =
         mediaId.startsWith("LOCAL_") || isFullyDownloaded(mediaId) || com.mochyy.mochymusic.link.PhoneFiles.has(mediaId) ||
-            com.mochyy.mochymusic.link.phone.ComputerFiles.has(mediaId)
+            com.mochyy.mochymusic.link.phone.ComputerFiles.has(mediaId) || RoomSongs.urlFor(mediaId) != null
 
     // a picked song's stream found and its first seconds cached; the fetch runs on its own, so a pick that stops waiting still leaves it to the player
     private suspend fun warmPick(mediaId: String) {
@@ -5841,6 +5845,50 @@ class MusicService :
     /** Listen 2gather's next song, read ahead like the queue's neighbours, so switching to it doesn't wait on the network. */
     fun warmRoomNext(mediaId: String) {
         scope.launch(Dispatchers.IO) { runCatching { warmStart(mediaId) } }
+    }
+
+    // the host's side of a room on the same network: opens a song this phone holds, or fetches one it's streaming
+    fun openRoomSong(song: RoomSongs.Shared, position: Long): com.mochyy.mochymusic.together.local.OpenedSong? {
+        val id = song.mediaId
+        val file = song.fileUri ?: runBlocking(Dispatchers.IO) { database.song(id).first()?.song }
+            ?.takeIf { it.isLocal || id.startsWith("LOCAL_") }?.localUri?.toUri()
+        // the very stream this phone is playing, when a source handed it one
+        val live = if (file == null && !isFullyDownloaded(id)) playingStreams[id] else null
+        // a stream in pieces or a protected one can't be passed on as one file
+        if (live != null && (live.isDash || live.isHls || live.widevineLicense != null || !live.decryptionKey.isNullOrBlank())) return null
+        // playback's own source reads downloads and the cache first, and goes online only if this phone can
+        val source = (if (file != null) DefaultDataSource.Factory(this) else createDataSourceFactory()).createDataSource()
+        return try {
+            val length = source.open(
+                androidx.media3.datasource.DataSpec.Builder()
+                    .setUri(file ?: live?.streamUrl?.toUri() ?: id.toUri())
+                    .setKey(live?.cacheKey ?: id)
+                    .setPosition(position)
+                    .build(),
+            )
+            com.mochyy.mochymusic.together.local.OpenedSong(
+                remaining = if (length == C.LENGTH_UNSET.toLong()) -1L else length,
+                read = { source.read(it, 0, it.size) },
+                closer = { source.close() },
+            )
+        } catch (e: Exception) {
+            Timber.tag(TAG).w(e, "Couldn't open $id for the room")
+            runCatching { source.close() }
+            null
+        }
+    }
+
+    // a guest keeps a host's song only while it's the room's song; [keepId] is that one, null once the room is left
+    fun dropRoomSongCache(keepId: String? = null) {
+        scope.launch(Dispatchers.IO) {
+            // lets the player let go of the last song before its bytes go
+            if (keepId != null) delay(RoomSongDropDelayMs)
+            val current = withContext(Dispatchers.Main) { if (keepId != null) player.currentMediaItem?.mediaId else null }
+            playerCache.keys.filter { it.startsWith(RoomSongs.CacheKeyPrefix) }
+                // only songs passed over a room, never the rest of the cache
+                .filterNot { key -> key.substringAfterLast('/').let { it == keepId || it == current } }
+                .forEach { key -> runCatching { playerCache.removeResource(key) } }
+        }
     }
 
     // reads a song's first bytes through the player's own data source, which keeps them in the player's cache
@@ -6130,6 +6178,21 @@ class MusicService :
     private suspend fun deviceStream(mediaItem: androidx.media3.common.MediaItem): com.mochyy.mochymusic.playback.custom.CustomStreamResult? {
         val mediaId = mediaItem.mediaId
         val uri = mediaItem.localConfiguration?.uri
+        // a guest takes the host's copy when the host has one, else looks the song up as usual
+        RoomSongs.urlFor(mediaId)?.let { url ->
+            val hostHasIt = runCatching {
+                com.mochyy.mochymusic.utils.LanHttpClient.execute("HEAD", url, readTimeoutMs = 15_000).use { it.isSuccessful }
+            }.getOrDefault(false)
+            if (hostHasIt) {
+                forgetModuleFacts(mediaId)
+                notePlayingFrom(mediaId, PlayingFrom(PlayingFrom.Device, "Host's phone"))
+                return com.mochyy.mochymusic.playback.custom.CustomStreamResult(
+                    streamUrl = url,
+                    source = "the host's phone",
+                    cacheKey = RoomSongs.cacheKeyFor(url),
+                )
+            }
+        }
         val file = when {
             uri?.scheme == "content" || uri?.scheme == "file" -> uri.toString()
             // an imported file queued by id only would otherwise be looked up on youtube
@@ -6610,7 +6673,7 @@ class MusicService :
     private fun playsOffline(item: androidx.media3.common.MediaItem): Boolean {
         val scheme = item.localConfiguration?.uri?.scheme
         return scheme == "content" || scheme == "file" || item.mediaId.startsWith("LOCAL_") ||
-            isFullyDownloaded(item.mediaId) || isFullyCached(item.mediaId)
+            isFullyDownloaded(item.mediaId) || isFullyCached(item.mediaId) || RoomSongs.urlFor(item.mediaId) != null
     }
 
     /** every byte of the song is in the player's own cache, from having played it */
@@ -6979,6 +7042,7 @@ class MusicService :
         const val CrossfadeFrameMs = 16L
         // how long a crossfade waits for the new song to be heard before it lets go and the new song plays on its own
         const val CrossfadeStartWaitMs = 12_000L
+        private const val RoomSongDropDelayMs = 5_000L
         // about the first 20 to 30 seconds of a song, enough for a skip to start straight from the cache
         const val PrefetchBytes = 512L * 1024L
         const val PrefetchDelayMs = 4_000L

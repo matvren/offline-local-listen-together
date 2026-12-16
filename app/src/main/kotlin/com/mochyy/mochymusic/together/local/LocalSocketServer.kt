@@ -21,7 +21,7 @@ class LocalSocketServer(private val room: LocalRoom) {
     val port: Int get() = server?.localPort ?: -1
 
     fun start(): Int {
-        val socket = ServerSocket(0)
+        val socket = runCatching { ServerSocket(RoomSongs.Port) }.getOrElse { ServerSocket(0) }
         server = socket
         OwnPorts.add(socket.localPort)
         thread(name = "l2g-accept", isDaemon = true) { accept(socket) }
@@ -61,6 +61,13 @@ class LocalSocketServer(private val room: LocalRoom) {
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
             val (line, headers) = WsFrames.readHead(input) ?: return
+            val method = line.substringBefore(' ')
+            val path = line.substringAfter(' ').substringBefore(' ')
+            val songs = "${RoomSongs.Path}${room.code}/"
+            if ((method == "GET" || method == "HEAD") && path.startsWith(songs)) {
+                SongHttp.serve(method, headers["range"], output) { RoomSongs.open(path.removePrefix(songs), it) }
+                return
+            }
             val key = headers["sec-websocket-key"]
             if (!line.startsWith("GET /l2g/rooms/${room.code}/ws") || key == null || headers["upgrade"]?.lowercase() != "websocket") {
                 output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
@@ -105,7 +112,7 @@ class LocalSocketServer(private val room: LocalRoom) {
     }
 
     private companion object {
-        const val MaxGuests = 8
+        const val MaxGuests = 32
         const val HandshakeTimeoutMs = 5_000
         const val IdleTimeoutMs = 60_000
     }

@@ -174,7 +174,10 @@ class Together @Inject constructor(
     /** Finds a room on the same wi-fi by its code and joins it. */
     suspend fun joinLocal(code: String): RoomProblem? {
         close()
-        val found = discovery.find(code) ?: return RoomProblem.Refused("no_such_room")
+        val found = discovery.find(code)
+            ?: com.mochyy.mochymusic.together.local.RoomSongs.gateway(context)?.let { it to com.mochyy.mochymusic.together.local.RoomSongs.Port }
+            ?: return RoomProblem.Refused("no_such_room")
+        com.mochyy.mochymusic.together.local.RoomSongs.joined(found.first, found.second, code)
         localTarget = found
         enter("local", false, code, "", null, null, 2, false, local = true)
         return null
@@ -551,6 +554,7 @@ class Together @Inject constructor(
         socket?.close()
         socket = null
         playback.detach()
+        com.mochyy.mochymusic.together.local.RoomSongs.clear()
         _room.value = null
         localTarget = null
         SeatSound.enabled = false
