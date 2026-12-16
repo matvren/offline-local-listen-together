@@ -63,6 +63,11 @@ class LocalSocketServer(private val room: LocalRoom) {
             val (line, headers) = WsFrames.readHead(input) ?: return
             val method = line.substringBefore(' ')
             val path = line.substringAfter(' ').substringBefore(' ')
+            // lets a guest check this phone really hosts the room before showing it
+            if (method == "HEAD" && path == "/l2g/rooms/${room.code}") {
+                output.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                return
+            }
             val songs = "${RoomSongs.Path}${room.code}/"
             if ((method == "GET" || method == "HEAD") && path.startsWith(songs)) {
                 SongHttp.serve(method, headers["range"], output) { RoomSongs.open(path.removePrefix(songs), it) }
@@ -91,6 +96,7 @@ class LocalSocketServer(private val room: LocalRoom) {
             Timber.tag("Together").d("a local guest left: ${e.message}")
         } finally {
             conn?.let(room::closed)
+            conn?.release()
             sockets -= socket
             runCatching { socket.close() }
             guests.decrementAndGet()
@@ -100,15 +106,19 @@ class LocalSocketServer(private val room: LocalRoom) {
     private class Conn(private val socket: Socket, private val output: OutputStream) : LocalConn {
         override fun send(message: JsonObject) = raw(WsFrames.Text, message.toString().toByteArray())
 
+        // the room's clock ticks on the main thread, where android refuses network writes
+        private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
+
         override fun close(code: Int, reason: String) {
             raw(WsFrames.Close, byteArrayOf((code shr 8).toByte(), (code and 0xFF).toByte()) + reason.toByteArray())
-            runCatching { socket.close() }
+            runCatching { writer.execute { runCatching { socket.close() } } }
         }
 
-        @Synchronized
         fun raw(opcode: Int, payload: ByteArray) {
-            runCatching { WsFrames.write(output, opcode, payload, masked = false) }
+            runCatching { writer.execute { runCatching { WsFrames.write(output, opcode, payload, masked = false) } } }
         }
+
+        fun release() = writer.shutdown()
     }
 
     private companion object {

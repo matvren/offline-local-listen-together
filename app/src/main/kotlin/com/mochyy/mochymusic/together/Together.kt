@@ -175,7 +175,15 @@ class Together @Inject constructor(
     suspend fun joinLocal(code: String): RoomProblem? {
         close()
         val found = discovery.find(code)
-            ?: com.mochyy.mochymusic.together.local.RoomSongs.gateway(context)?.let { it to com.mochyy.mochymusic.together.local.RoomSongs.Port }
+            ?: withContext(Dispatchers.IO) {
+                com.mochyy.mochymusic.together.local.RoomSongs.gateway(context)?.let { host ->
+                    val port = com.mochyy.mochymusic.together.local.RoomSongs.Port
+                    val hosting = runCatching {
+                        com.mochyy.mochymusic.utils.LanHttpClient.execute("HEAD", "http://$host:$port/l2g/rooms/$code").use { it.isSuccessful }
+                    }.getOrDefault(false)
+                    if (hosting) host to port else null
+                }
+            }
             ?: return RoomProblem.Refused("no_such_room")
         com.mochyy.mochymusic.together.local.RoomSongs.joined(found.first, found.second, code)
         localTarget = found

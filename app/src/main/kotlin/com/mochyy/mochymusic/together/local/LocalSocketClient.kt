@@ -26,6 +26,8 @@ class LocalSocketClient(
     @Volatile private var socket: Socket? = null
     @Volatile private var output: OutputStream? = null
     private val dropped = AtomicBoolean(false)
+    // android refuses network writes on the main thread, which is where the room talks from
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     override fun open() {
         thread(name = "l2g-local", isDaemon = true) {
@@ -65,19 +67,21 @@ class LocalSocketClient(
     override fun close() {
         dropped.set(true)
         write(WsFrames.Close, byteArrayOf(0x03, 0xE8.toByte()))
-        runCatching { socket?.close() }
+        val closing = socket
+        runCatching { writer.execute { runCatching { closing?.close() } } }
+        writer.shutdown()
         socket = null
         output = null
     }
 
-    @Synchronized
     private fun write(opcode: Int, payload: ByteArray): Boolean {
         val out = output ?: return false
-        return runCatching { WsFrames.write(out, opcode, payload, masked = true) }.isSuccess
+        return runCatching { writer.execute { runCatching { WsFrames.write(out, opcode, payload, masked = true) } } }.isSuccess
     }
 
     private fun drop(code: Int, reason: String) {
         runCatching { socket?.close() }
+        writer.shutdown()
         if (dropped.compareAndSet(false, true)) onDrop(code, reason)
     }
 }
