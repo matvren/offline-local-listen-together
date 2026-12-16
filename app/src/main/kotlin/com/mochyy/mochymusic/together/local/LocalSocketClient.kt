@@ -34,10 +34,9 @@ class LocalSocketClient(
             try {
                 val address = InetAddress.getByName(host)
                 if (!LanHttpClient.isLocalOrLoopbackAddress(address)) return@thread drop(-1, "not_local")
-                val s = Socket().apply {
-                    connect(InetSocketAddress(address, port), 5_000)
-                    soTimeout = 60_000
-                }
+                val s = Socket()
+                s.connect(InetSocketAddress(address, port), 5_000)
+                s.soTimeout = 60_000
                 socket = s
                 val input = BufferedInputStream(s.getInputStream())
                 val out = s.getOutputStream()

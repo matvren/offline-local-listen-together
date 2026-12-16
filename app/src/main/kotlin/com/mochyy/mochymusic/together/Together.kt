@@ -17,6 +17,7 @@ import com.mochyy.mochymusic.social.Socials
 import com.mochyy.mochymusic.utils.AppProxy
 import com.mochyy.mochymusic.utils.dataStore
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.builtins.nullable
 import kotlinx.serialization.builtins.serializer
@@ -174,17 +176,28 @@ class Together @Inject constructor(
     /** Finds a room on the same wi-fi by its code and joins it. */
     suspend fun joinLocal(code: String): RoomProblem? {
         close()
-        val found = discovery.find(code)
-            ?: withContext(Dispatchers.IO) {
+        // discovery and the hotspot gateway check race, so a hotspot join doesn't wait out the discovery timeout first
+        val found = withTimeoutOrNull<Pair<String, Int>>(6_500L) {
+            val answer = CompletableDeferred<Pair<String, Int>>()
+            val nsd = scope.launch {
+                discovery.find(code)?.let { answer.complete(it) }
+            }
+            val gateway = scope.launch(Dispatchers.IO) {
                 com.mochyy.mochymusic.together.local.RoomSongs.gateway(context)?.let { host ->
                     val port = com.mochyy.mochymusic.together.local.RoomSongs.Port
                     val hosting = runCatching {
                         com.mochyy.mochymusic.utils.LanHttpClient.execute("HEAD", "http://$host:$port/l2g/rooms/$code").use { it.isSuccessful }
                     }.getOrDefault(false)
-                    if (hosting) host to port else null
+                    if (hosting) answer.complete(host to port)
                 }
             }
-            ?: return RoomProblem.Refused("no_such_room")
+            try {
+                answer.await()
+            } finally {
+                nsd.cancel()
+                gateway.cancel()
+            }
+        } ?: return RoomProblem.Refused("no_such_room")
         com.mochyy.mochymusic.together.local.RoomSongs.joined(found.first, found.second, code)
         localTarget = found
         enter("local", false, code, "", null, null, 2, false, local = true)
