@@ -47,6 +47,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -337,9 +338,7 @@ class Together @Inject constructor(
         if (!current.roomBased || !current.use3d) return
         ensureStageSaved()
         val cy = y.coerceIn(0f, 1f)
-        audioLab.updateStage { stage ->
-            stage.copy(enabled = true, listener = stage.listener.copy(y = cy))
-        }
+        audioLab.updateStage { stage -> stage.copy(enabled = true, listener = stage.listener.copy(y = cy)) }
     }
 
     fun applyStagePreset(preset: StagePresets.Preset) {
@@ -462,14 +461,14 @@ class Together @Inject constructor(
                     if (userToggled3d) current.use3d else true
                 } else false
                 val offlineGuest = current.local && !current.isHost
-                val welcomeState = snapshot.state.copy(track = localizeTrack(snapshot.state.track, offlineGuest))
+                val welcomeState = snapshot.state.copy(track = localizeTrack(snapshot.state.track, current.local))
                 _room.value = current.copy(
                     size = snapshot.size,
                     roomBased = snapshot.roomBased,
                     members = localizeMembers(snapshot.members, current.local),
                     seats = snapshot.seats,
                     state = welcomeState,
-                    suggestions = snapshot.suggestions.map { it.copy(track = localizeTrack(it.track, offlineGuest) ?: it.track) },
+                    suggestions = snapshot.suggestions.map { it.copy(track = localizeTrack(it.track, current.local) ?: it.track) },
                     memberId = you?.string("memberId"),
                     isHost = you?.get("host")?.jsonPrimitive?.contentOrNull == "true",
                     connected = true,
@@ -525,7 +524,7 @@ class Together @Inject constructor(
                 val state = json.decodeFromJsonElement(RoomPlayState.serializer(), message["state"]!!)
                 if (state.rev < current.state.rev) return
                 val offlineGuest = current.local && !current.isHost
-                val local = state.copy(track = localizeTrack(state.track, offlineGuest))
+                val local = state.copy(track = localizeTrack(state.track, current.local))
                 _room.value = current.copy(state = local)
                 playback.onState(local)
                 askForRoomLyrics(local.track, offlineGuest)
@@ -536,7 +535,7 @@ class Together @Inject constructor(
                 if (rev < current.state.rev) return
                 val position = message.long("positionMs") ?: 0
                 val offlineGuest = current.local && !current.isHost
-                val localTrack = localizeTrack(track, offlineGuest)
+                val localTrack = localizeTrack(track, current.local)
                 _room.value = current.copy(state = current.state.copy(rev = rev, track = localTrack, positionMs = position, playing = false, waiting = true))
                 if (localTrack != null) playback.onLoad(rev, localTrack, position)
                 askForRoomLyrics(localTrack, offlineGuest)
@@ -552,7 +551,7 @@ class Together @Inject constructor(
             "next" -> playback.onNext(message["track"]?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.let { json.decodeFromJsonElement(SharedTrack.serializer(), it) })
             "suggestions" -> {
                 val items = message["items"]?.let { json.decodeFromJsonElement(ListSerializer(RoomSuggestion.serializer()), it) }.orEmpty()
-                    .map { it.copy(track = localizeTrack(it.track, current.local && !current.isHost) ?: it.track) }
+                    .map { it.copy(track = localizeTrack(it.track, current.local) ?: it.track) }
                 _room.value = current.copy(suggestions = items)
                 if (current.isHost) playback.takeSuggestions(items)
             }
@@ -565,6 +564,7 @@ class Together @Inject constructor(
     private fun dropped() {
         val current = _room.value ?: return
         _room.value = current.copy(connected = false)
+        playback.onDisconnected()
         reconnectJob?.cancel()
         reconnectJob = scope.launch {
             val waits = longArrayOf(1_000, 2_000, 5_000, 10_000, 20_000, 30_000)
