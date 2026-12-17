@@ -2,6 +2,7 @@
 
 package com.mochyy.mochymusic.together.local
 
+import android.content.Context
 import com.mochyy.mochymusic.utils.LanHttpClient
 import com.mochyy.mochymusic.utils.OwnPorts
 import kotlinx.serialization.json.JsonObject
@@ -14,7 +15,7 @@ import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 
-class LocalSocketServer(private val room: LocalRoom) {
+class LocalSocketServer(private val room: LocalRoom, private val context: Context) {
     private var server: ServerSocket? = null
     private val guests = AtomicInteger(0)
     private val sockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
@@ -85,6 +86,49 @@ class LocalSocketServer(private val room: LocalRoom) {
                 SongHttp.serve(method, headers["range"], output) { RoomSongs.open(path.removePrefix(songs), it) }
                 return
             }
+            val code = room.code
+            // the room's album cover, taken from this phone's own image cache
+            if (method == "GET" && path.startsWith("/l2g/art/$code/")) {
+                val id = path.removePrefix("/l2g/art/$code/").substringBefore('?').substringBefore('/')
+                val bytes = RoomSongs.artUrlFor(id)?.let { RoomImages.cachedBytes(context, it, 768) }
+                if (bytes != null) respond(output, "200 OK", "image/jpeg", bytes) else respond(output, "404 Not Found", null, null)
+                return
+            }
+            // a member's avatar: the picture its owner sent here, or one this phone already has
+            if (method == "GET" && path.startsWith("/l2g/avatar/$code/")) {
+                val avatarKey = path.removePrefix("/l2g/avatar/$code/").substringBefore('?').substringBefore('/')
+                val bytes = RoomSongs.uploadedAvatar(avatarKey)
+                    ?: RoomSongs.avatarUrlForKey(avatarKey)?.let { RoomImages.cachedBytes(context, it, 256) }
+                if (bytes != null) respond(output, "200 OK", "image/jpeg", bytes) else respond(output, "404 Not Found", null, null)
+                return
+            }
+            // a guest sends its own avatar here once so the room can show it offline
+            if (method == "POST" && path.startsWith("/l2g/avatar/$code/")) {
+                val avatarKey = path.removePrefix("/l2g/avatar/$code/").substringBefore('?').substringBefore('/')
+                val length = headers["content-length"]?.toIntOrNull() ?: -1
+                if (avatarKey.isEmpty() || length !in 1..MaxAvatarBytes) {
+                    respond(output, "413 Payload Too Large", null, null)
+                    return
+                }
+                val body = ByteArray(length)
+                var read = 0
+                while (read < length) {
+                    val n = input.read(body, read, length - read)
+                    if (n < 0) return
+                    read += n
+                }
+                RoomSongs.putAvatarBytes(avatarKey, body)
+                respond(output, "204 No Content", null, null)
+                return
+            }
+            // the playing song's lyrics, as this phone has them
+            if (method == "GET" && path.startsWith("/l2g/lyrics/$code/")) {
+                val id = path.removePrefix("/l2g/lyrics/$code/").substringBefore('?').substringBefore('/')
+                val actual = RoomSongs.actualMediaId(id) ?: id
+                val bytes = RoomLyrics.hostLyrics(context, actual)?.toByteArray(Charsets.UTF_8)
+                if (bytes != null) respond(output, "200 OK", "text/plain; charset=utf-8", bytes) else respond(output, "404 Not Found", null, null)
+                return
+            }
             val key = headers["sec-websocket-key"]
             if (!line.startsWith("GET /l2g/rooms/${room.code}/ws") || key == null || headers["upgrade"]?.lowercase() != "websocket") {
                 output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
@@ -133,8 +177,18 @@ class LocalSocketServer(private val room: LocalRoom) {
         fun release() = writer.shutdown()
     }
 
+    private fun respond(output: OutputStream, status: String, type: String?, bytes: ByteArray?) {
+        val head = StringBuilder("HTTP/1.1 ").append(status).append("\r\n")
+        if (type != null) head.append("Content-Type: ").append(type).append("\r\n")
+        head.append("Content-Length: ").append(bytes?.size ?: 0).append("\r\nConnection: close\r\n\r\n")
+        output.write(head.toString().toByteArray())
+        if (bytes != null) output.write(bytes)
+        output.flush()
+    }
+
     private companion object {
         const val MaxGuests = 32
+        const val MaxAvatarBytes = 512 * 1024
         const val HandshakeTimeoutMs = 5_000
         const val IdleTimeoutMs = 60_000
     }
