@@ -8,11 +8,12 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Base64
 import com.mochyy.mochymusic.utils.LanHttpClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
-import kotlin.concurrent.thread
 
 object RoomSongs {
     const val Path = "/l2g/song/"
@@ -124,6 +125,56 @@ object RoomSongs {
         avatarUrls[avatarKey(url)] = url
     }
 
+    /** A room-safe address for a phone's own profile picture, which may be a web link or a local file. */
+    fun avatarRoomUrl(source: String?): String? {
+        val clean = source?.trim().orEmpty()
+        if (clean.isEmpty() || clean.startsWith(ImagePrefix)) return null
+        if (clean.startsWith("http://") || clean.startsWith("https://")) return clean
+        return "https://l2g.local/avatar/" + avatarKey(clean)
+    }
+
+    /** Keeps the host's own avatar ready so every guest can load it from this phone. */
+    suspend fun prepareHostAvatar(context: Context, source: String?): String? {
+        val roomUrl = avatarRoomUrl(source) ?: return null
+        val key = avatarKey(roomUrl)
+        if (roomUrl.startsWith("http")) avatarUrls[key] = roomUrl
+        val clean = source?.trim().orEmpty()
+        val bytes = withContext(Dispatchers.IO) {
+            if (roomUrl.startsWith("http")) RoomImages.cachedBytes(context, clean, 256)
+            else RoomImages.artBytes(context, clean, 256)
+        }
+        if (bytes != null) avatarBytes[key] = bytes
+        return roomUrl
+    }
+
+    /** Uploads the guest's own avatar to the host before hello, so no image request can beat it there. */
+    suspend fun prepareGuestAvatar(context: Context, source: String?): String? {
+        val roomUrl = avatarRoomUrl(source) ?: return null
+        val host = guestBase
+        val code = roomCode
+        val clean = source?.trim().orEmpty()
+        if (host != null && code != null) {
+            val key = avatarKey(roomUrl)
+            val bytes = withContext(Dispatchers.IO) { RoomImages.artBytes(context, clean, 256) }
+            if (bytes != null) {
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        LanHttpClient.execute(
+                            "POST",
+                            "$host/l2g/avatar/$code/$key",
+                            headers = mapOf("Content-Type" to "image/jpeg"),
+                            body = bytes,
+                            connectTimeoutMs = 3_000,
+                            readTimeoutMs = 6_000,
+                            allowLoopback = true,
+                        ).close()
+                    }
+                }
+            }
+        }
+        return roomUrl
+    }
+
     fun avatarUrlForKey(key: String): String? = avatarUrls[key]
 
     fun putAvatarBytes(key: String, bytes: ByteArray) {
@@ -131,28 +182,6 @@ object RoomSongs {
     }
 
     fun uploadedAvatar(key: String): ByteArray? = avatarBytes[key]
-
-    /** Sends this phone's own avatar to the host once, so the room can show it with no internet. */
-    fun uploadOwnAvatar(context: Context, url: String?) {
-        if (url.isNullOrBlank() || url.startsWith(ImagePrefix) || !url.startsWith("http")) return
-        val host = guestBase ?: return
-        val code = roomCode ?: return
-        val key = avatarKey(url)
-        thread(name = "l2g-avatar", isDaemon = true) {
-            val bytes = RoomImages.artBytes(context, url, 256) ?: return@thread
-            runCatching {
-                LanHttpClient.execute(
-                    "POST",
-                    "$host/l2g/avatar/$code/$key",
-                    headers = mapOf("Content-Type" to "image/jpeg"),
-                    body = bytes,
-                    connectTimeoutMs = 3_000,
-                    readTimeoutMs = 6_000,
-                    allowLoopback = true,
-                ).close()
-            }
-        }
-    }
 
     /** Loads a room image model from the host phone for the Coil image fetcher. */
     fun loadImage(model: String): ByteArray? {

@@ -53,6 +53,8 @@ class LocalRoom(
     private val peers = LinkedHashMap<LocalConn, Peer>()
     private val suggestions = mutableListOf<Suggestion>()
     private var state = PlayState(at = now())
+    private var allowPause = true
+    private var allowQueue = true
     private var barrier: Barrier? = null
     private var next: JsonElement = JsonNull
     private var emptySince: Long? = now()
@@ -199,6 +201,8 @@ class LocalRoom(
             put("code", code)
             put("size", size)
             put("roomBased", roomBased)
+            put("allowPause", allowPause)
+            put("allowQueue", allowQueue)
             put("official", false)
             put("members", memberViews())
             put("seats", seatsArray())
@@ -291,6 +295,8 @@ class LocalRoom(
             size = wanted
         }
         msg["roomBased"]?.jsonPrimitive?.booleanOrNull?.let { roomBased = it }
+        msg["allowPause"]?.jsonPrimitive?.booleanOrNull?.let { allowPause = it }
+        msg["allowQueue"]?.jsonPrimitive?.booleanOrNull?.let { allowQueue = it }
         for (m in members) {
             if (!roomBased || (m.seat != null && m.seat!! >= size)) m.seat = null
             if (!roomBased) m.pos = null
@@ -299,12 +305,15 @@ class LocalRoom(
             put("t", "settings")
             put("size", size)
             put("roomBased", roomBased)
+            put("allowPause", allowPause)
+            put("allowQueue", allowQueue)
             put("members", memberViews())
             put("seats", seatsArray())
         })
     }
 
     private fun suggest(conn: LocalConn, member: Member, raw: JsonElement?) {
+        if (!allowQueue) return error(conn, "queue_off", "suggest")
         val track = cleanTrack(raw) ?: return error(conn, "bad_track", "suggest")
         if (suggestions.size >= MaxSuggestions) return error(conn, "suggestions_full", "suggest")
         suggestions += Suggestion(randomId(), track, member.id, member.name)
