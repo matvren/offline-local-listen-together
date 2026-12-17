@@ -159,8 +159,9 @@ class Together @Inject constructor(
         val code = (0 until 6).joinToString("") { Random.nextInt(10).toString() }
         val key = (0 until 16).joinToString("") { "%02x".format(Random.nextInt(256)) }
         val room = com.mochyy.mochymusic.together.local.LocalRoom(code, key, size, roomBased, now = SystemClock::elapsedRealtime, onEnd = { scope.launch { stopHosting() } })
-        val server = com.mochyy.mochymusic.together.local.LocalSocketServer(room)
+        val server = com.mochyy.mochymusic.together.local.LocalSocketServer(room, context)
         val port = withContext(Dispatchers.IO) { runCatching { server.start() }.getOrNull() } ?: return RoomProblem.Offline
+        com.mochyy.mochymusic.together.local.RoomSongs.hosting(code, port)
         val ticks = scope.launch {
             while (isActive) {
                 delay(500)
@@ -199,6 +200,9 @@ class Together @Inject constructor(
             }
         } ?: return RoomProblem.Refused("no_such_room")
         com.mochyy.mochymusic.together.local.RoomSongs.joined(found.first, found.second, code)
+        (socials.account.value as? SocialAccount.SignedIn)?.me?.avatar?.let { avatar ->
+            com.mochyy.mochymusic.together.local.RoomSongs.uploadOwnAvatar(context, avatar)
+        }
         localTarget = found
         enter("local", false, code, "", null, null, 2, false, local = true)
         return null
@@ -457,13 +461,15 @@ class Together @Inject constructor(
                 val nextUse3d = if (snapshot.roomBased) {
                     if (userToggled3d) current.use3d else true
                 } else false
+                val offlineGuest = current.local && !current.isHost
+                val welcomeState = snapshot.state.copy(track = localizeTrack(snapshot.state.track, offlineGuest))
                 _room.value = current.copy(
                     size = snapshot.size,
                     roomBased = snapshot.roomBased,
-                    members = snapshot.members,
+                    members = localizeMembers(snapshot.members, current.local),
                     seats = snapshot.seats,
-                    state = snapshot.state,
-                    suggestions = snapshot.suggestions,
+                    state = welcomeState,
+                    suggestions = snapshot.suggestions.map { it.copy(track = localizeTrack(it.track, offlineGuest) ?: it.track) },
                     memberId = you?.string("memberId"),
                     isHost = you?.get("host")?.jsonPrimitive?.contentOrNull == "true",
                     connected = true,
@@ -475,12 +481,13 @@ class Together @Inject constructor(
                 startPings()
                 updateSeatSound()
                 playback.attach()
-                playback.onWelcome(snapshot.state)
+                playback.onWelcome(welcomeState)
+                askForRoomLyrics(welcomeState.track, offlineGuest)
             }
             "host" -> message.string("hostKey")?.let { hostKey = it }
             "pong" -> clock.sample(message.long("t0") ?: return, message.long("ts") ?: return)
             "members" -> {
-                val decoded = decodeMembers(message["members"])
+                val decoded = localizeMembers(decodeMembers(message["members"]), current.local)
                 val nextIsHost = decoded.any { it.id == current.memberId && it.host }
                 val becameHost = !current.isHost && nextIsHost
                 if (current.isHost && !nextIsHost) hostKey = null
@@ -498,7 +505,7 @@ class Together @Inject constructor(
             }
             "settings" -> {
                 val nextRoomBased = message["roomBased"]?.jsonPrimitive?.contentOrNull == "true"
-                val decoded = decodeMembers(message["members"])
+                val decoded = localizeMembers(decodeMembers(message["members"]), current.local)
                 val nextIsHost = decoded.any { it.id == current.memberId && it.host }
                 val nextUse3d = if (nextRoomBased) {
                     if (userToggled3d) current.use3d else true
@@ -517,16 +524,22 @@ class Together @Inject constructor(
             "state" -> {
                 val state = json.decodeFromJsonElement(RoomPlayState.serializer(), message["state"]!!)
                 if (state.rev < current.state.rev) return
-                _room.value = current.copy(state = state)
-                playback.onState(state)
+                val offlineGuest = current.local && !current.isHost
+                val local = state.copy(track = localizeTrack(state.track, offlineGuest))
+                _room.value = current.copy(state = local)
+                playback.onState(local)
+                askForRoomLyrics(local.track, offlineGuest)
             }
             "load" -> {
                 val track = message["track"]?.let { json.decodeFromJsonElement(SharedTrack.serializer(), it) }
                 val rev = message["rev"]?.jsonPrimitive?.intOrNull ?: return
                 if (rev < current.state.rev) return
                 val position = message.long("positionMs") ?: 0
-                _room.value = current.copy(state = current.state.copy(rev = rev, track = track, positionMs = position, playing = false, waiting = true))
-                if (track != null) playback.onLoad(rev, track, position)
+                val offlineGuest = current.local && !current.isHost
+                val localTrack = localizeTrack(track, offlineGuest)
+                _room.value = current.copy(state = current.state.copy(rev = rev, track = localTrack, positionMs = position, playing = false, waiting = true))
+                if (localTrack != null) playback.onLoad(rev, localTrack, position)
+                askForRoomLyrics(localTrack, offlineGuest)
             }
             "start" -> {
                 val at = message.long("atServerMs") ?: return
@@ -539,6 +552,7 @@ class Together @Inject constructor(
             "next" -> playback.onNext(message["track"]?.takeIf { it !is kotlinx.serialization.json.JsonNull }?.let { json.decodeFromJsonElement(SharedTrack.serializer(), it) })
             "suggestions" -> {
                 val items = message["items"]?.let { json.decodeFromJsonElement(ListSerializer(RoomSuggestion.serializer()), it) }.orEmpty()
+                    .map { it.copy(track = localizeTrack(it.track, current.local && !current.isHost) ?: it.track) }
                 _room.value = current.copy(suggestions = items)
                 if (current.isHost) playback.takeSuggestions(items)
             }
@@ -642,6 +656,31 @@ class Together @Inject constructor(
         savedStage = null
         audioLab.updateStage { original }
         prefs.edit().remove(StageBeforeRoomKey).apply()
+    }
+
+    // in an offline room, covers and avatars come from the host phone, not the internet
+    private fun localizeMembers(members: List<RoomMember>, local: Boolean): List<RoomMember> {
+        if (!local) return members
+        for (member in members) com.mochyy.mochymusic.together.local.RoomSongs.registerAvatarUrl(member.avatar)
+        return members.map { member ->
+            val model = com.mochyy.mochymusic.together.local.RoomSongs.avatarModel(member.avatar)
+            if (model != null) member.copy(avatar = model) else member
+        }
+    }
+
+    // a guest on the same network reads the song's lyrics from the host phone
+    private fun askForRoomLyrics(track: SharedTrack?, offlineGuest: Boolean) {
+        if (!offlineGuest) return
+        val id = track?.yt ?: return
+        scope.launch(Dispatchers.IO) {
+            runCatching { com.mochyy.mochymusic.together.local.RoomLyrics.takeFromHost(context, id) }
+        }
+    }
+
+    private fun localizeTrack(track: SharedTrack?, local: Boolean): SharedTrack? {
+        if (!local || track == null) return track
+        val model = com.mochyy.mochymusic.together.local.RoomSongs.artModel(track.yt, track.thumb) ?: return track
+        return track.copy(thumb = model)
     }
 
     private fun decodeMembers(element: JsonElement?): List<RoomMember> =
