@@ -27,10 +27,10 @@ jobs:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           path: artifact
 
-      - name: Extract APK
-        run: unzip -o artifact/app-universal-foss-debug.zip -d artifact
-
       - name: Upload APK to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "${{ inputs.tag }}" artifact/app-universal-foss-debug.apk --repo "${{ github.repository }}" --clobber
+        run: |
+          apk=$(find artifact -name '*.apk' -type f | head -n 1)
+          test -n "$apk"
+          gh release upload "${{ inputs.tag }}" "$apk" --repo "${{ github.repository }}" --clobber
