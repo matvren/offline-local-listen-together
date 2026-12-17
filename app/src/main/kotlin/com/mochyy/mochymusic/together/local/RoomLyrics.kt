@@ -45,13 +45,14 @@ internal object RoomLyrics {
         found.lyrics.takeUnless { it == LyricsEntity.LYRICS_NOT_FOUND }
     }
 
-    /** A guest takes the playing song's lyrics from the host phone and keeps them like its own. */
-    suspend fun takeFromHost(context: Context, mediaId: String) {
-        val url = RoomSongs.lyricsUrl(mediaId) ?: return
-        val entry = runCatching { entry(context) }.getOrNull() ?: return
+    /** A guest takes the playing song's lyrics from the host phone and keeps them like its own; true when it has them. */
+    suspend fun takeFromHost(context: Context, mediaId: String): Boolean {
+        val url = RoomSongs.lyricsUrl(mediaId) ?: return false
+        val entry = runCatching { entry(context) }.getOrNull() ?: return false
         val database = entry.database()
         val existing = runCatching { database.lyrics(mediaId).first() }.getOrNull()
-        if (existing != null && existing.stillStands()) return
+        // a real lyric already kept (typed in or fetched before the room) stays; a saved miss is retried from the host
+        if (existing != null && existing.stillStands() && existing.lyrics != LyricsEntity.LYRICS_NOT_FOUND) return true
         val text = runCatching {
             LanHttpClient.execute(
                 "GET",
@@ -60,7 +61,8 @@ internal object RoomLyrics {
                 readTimeoutMs = 8_000,
                 allowLoopback = true,
             ).use { response -> if (response.isSuccessful) response.body.string(1_000_000) else null }
-        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        }.getOrNull()?.takeIf { it.isNotBlank() && it != LyricsEntity.LYRICS_NOT_FOUND } ?: return false
         runCatching { database.query { upsert(LyricsEntity.fromLookup(mediaId, text, "Host's phone")) } }
+        return true
     }
 }
