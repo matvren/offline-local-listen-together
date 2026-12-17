@@ -7,14 +7,19 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Base64
+import com.mochyy.mochymusic.utils.LanHttpClient
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
 
 object RoomSongs {
     const val Path = "/l2g/song/"
     const val CacheKeyPrefix = "l2g|"
+
+    /** Image models for covers and profile pictures passed over the room, loaded by ImageRetry. */
+    const val ImagePrefix = "l2g:"
 
     /** Tried first, so a guest can still find the host when network discovery doesn't work over a hotspot. */
     const val Port = 47821
@@ -26,8 +31,16 @@ object RoomSongs {
     private val shared = ConcurrentHashMap<String, Shared>()
     @Volatile var opener: ((song: Shared, position: Long) -> OpenedSong?)? = null
 
+    // host side: the room's song id -> cover picture url, and avatar key -> avatar url / uploaded bytes
+    private val artUrls = ConcurrentHashMap<String, String>()
+    private val avatarUrls = ConcurrentHashMap<String, String>()
+    private val avatarBytes = ConcurrentHashMap<String, ByteArray>()
+
     // guest side
     @Volatile private var base: String? = null
+    @Volatile private var guestBase: String? = null
+    @Volatile private var hostBase: String? = null
+    @Volatile private var roomCode: String? = null
     private val expected = ConcurrentHashMap.newKeySet<String>()
 
     /** The room's id for a song: a YouTube id as it is, anything else (an imported file) hashed to the same shape. */
@@ -40,11 +53,32 @@ object RoomSongs {
         return id
     }
 
+    /** Remembers which cover picture belongs to the room's song [id]. */
+    fun shareArt(id: String, thumb: String?) {
+        if (thumb != null && thumb.startsWith("https://")) artUrls[id] = thumb
+    }
+
+    fun artUrlFor(id: String): String? = artUrls[id]
+
+    /** The phone's real song id behind a room song id, so its lyrics row can be found. */
+    fun actualMediaId(id: String): String? = shared[id]?.mediaId
+
     fun open(id: String, position: Long): OpenedSong? = shared[id]?.let { opener?.invoke(it, position) }
 
     fun joined(host: String, port: Int, code: String) {
         val address = if (':' in host) "[$host]" else host
         base = "http://$address:$port$Path$code/"
+        guestBase = "http://$address:$port"
+        hostBase = null
+        roomCode = code
+    }
+
+    /** The host phone's own view of its little server, on loopback so it never leaves the phone. */
+    fun hosting(code: String, port: Int) {
+        hostBase = "http://127.0.0.1:$port"
+        guestBase = null
+        base = null
+        roomCode = code
     }
 
     fun expect(id: String) {
@@ -55,11 +89,101 @@ object RoomSongs {
 
     fun cacheKeyFor(url: String): String = CacheKeyPrefix + url.substringAfter(Path)
 
+    /** The host's lyrics address for a room song, or null when this phone is not a guest on the same network. */
+    fun lyricsUrl(id: String): String? {
+        val host = guestBase ?: return null
+        val code = roomCode ?: return null
+        return "$host/l2g/lyrics/$code/$id"
+    }
+
+    /** A tiny image model Coil can load from the host phone instead of the internet. */
+    fun artModel(id: String?, thumb: String?): String? {
+        if (id.isNullOrBlank() || thumb.isNullOrBlank()) return null
+        if (hostBase == null && guestBase == null) return null
+        if (thumb.startsWith(ImagePrefix)) return thumb
+        return ImagePrefix + "art:" + id
+    }
+
+    /** A tiny image model for an avatar url, served by the host phone. */
+    fun avatarModel(url: String?): String? {
+        if (url.isNullOrBlank() || url.startsWith(ImagePrefix)) return null
+        if (hostBase == null && guestBase == null) return null
+        return ImagePrefix + "avatar:" + avatarKey(url)
+    }
+
+    fun registerAvatarUrl(url: String?) {
+        if (url.isNullOrBlank() || url.startsWith(ImagePrefix) || !url.startsWith("http")) return
+        avatarUrls[avatarKey(url)] = url
+    }
+
+    fun avatarUrlForKey(key: String): String? = avatarUrls[key]
+
+    fun putAvatarBytes(key: String, bytes: ByteArray) {
+        avatarBytes[key] = bytes
+    }
+
+    fun uploadedAvatar(key: String): ByteArray? = avatarBytes[key]
+
+    /** Sends this phone's own avatar to the host once, so the room can show it with no internet. */
+    fun uploadOwnAvatar(context: Context, url: String?) {
+        if (url.isNullOrBlank() || url.startsWith(ImagePrefix) || !url.startsWith("http")) return
+        val host = guestBase ?: return
+        val code = roomCode ?: return
+        val key = avatarKey(url)
+        thread(name = "l2g-avatar", isDaemon = true) {
+            val bytes = RoomImages.cachedBytes(context, url) ?: return@thread
+            runCatching {
+                LanHttpClient.execute(
+                    "POST",
+                    "$host/l2g/avatar/$code/$key",
+                    headers = mapOf("Content-Type" to "image/jpeg"),
+                    body = bytes,
+                    connectTimeoutMs = 3_000,
+                    readTimeoutMs = 6_000,
+                    allowLoopback = true,
+                ).close()
+            }
+        }
+    }
+
+    /** Loads a room image model from the host phone for the Coil image interceptor. */
+    fun loadImage(model: String): ByteArray? {
+        if (!model.startsWith(ImagePrefix)) return null
+        val rest = model.removePrefix(ImagePrefix)
+        val host = guestBase ?: hostBase ?: return null
+        val code = roomCode ?: return null
+        val path = when {
+            rest.startsWith("art:") -> "art/$code/${rest.removePrefix("art:")}"
+            rest.startsWith("avatar:") -> "avatar/$code/${rest.removePrefix("avatar:")}"
+            else -> return null
+        }
+        return runCatching {
+            LanHttpClient.execute(
+                "GET",
+                "$host/l2g/$path",
+                connectTimeoutMs = 2_000,
+                readTimeoutMs = 8_000,
+                allowLoopback = true,
+            ).use { response -> if (response.isSuccessful) response.body.bytes(4 * 1024 * 1024) else null }
+        }.getOrNull()
+    }
+
     fun clear() {
         shared.clear()
+        artUrls.clear()
+        avatarUrls.clear()
+        avatarBytes.clear()
         expected.clear()
         opener = null
         base = null
+        guestBase = null
+        hostBase = null
+        roomCode = null
+    }
+
+    private fun avatarKey(url: String): String {
+        val hash = MessageDigest.getInstance("SHA-256").digest(url.toByteArray())
+        return hash.take(12).joinToString("") { "%02x".format(it) }
     }
 
     /**
