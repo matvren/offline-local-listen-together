@@ -13,6 +13,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.media3.exoplayer.offline.Download
 import com.mochyy.mochymusic.LocalDownloadUtil
+import com.mochyy.mochymusic.LocalDatabase
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.di.SocialsEntryPoint
 import com.mochyy.mochymusic.social.SharedTrack
@@ -28,10 +29,16 @@ fun rememberRoomSuggest(id: String, title: String, artists: List<String>, durati
     val context = LocalContext.current
     val together = remember { EntryPointAccessors.fromApplication(context.applicationContext, SocialsEntryPoint::class.java).together() }
     val downloadUtil = LocalDownloadUtil.current
+    val database = LocalDatabase.current
     val room by together.room.collectAsState()
+    val song by remember(database, id) { database.song(id) }.collectAsState(initial = null)
     val current = room ?: return null
     if (current.isHost || !current.allowQueue || !YouTubeId.matches(id)) return null
-    if (downloadUtil.downloadStates[id] != Download.STATE_COMPLETED) return null
+    val saved = downloadUtil.downloadStates[id] == Download.STATE_COMPLETED ||
+        downloadUtil.downloads.value[id]?.state == Download.STATE_COMPLETED ||
+        song?.song?.isDownloaded == true ||
+        song?.song?.dateDownload != null
+    if (!saved) return null
     return {
         together.suggest(
             SharedTrack(

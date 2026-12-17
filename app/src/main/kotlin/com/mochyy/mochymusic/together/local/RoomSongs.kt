@@ -113,6 +113,8 @@ object RoomSongs {
         return ImagePrefix + "art:" + id
     }
 
+    private const val FakeAvatarPrefix = "https://l2g.local/avatar/"
+
     /** A tiny image model for an avatar url, served by the host phone. */
     fun avatarModel(url: String?): String? {
         if (url.isNullOrBlank() || url.startsWith(ImagePrefix)) return null
@@ -122,6 +124,7 @@ object RoomSongs {
 
     fun registerAvatarUrl(url: String?) {
         if (url.isNullOrBlank() || url.startsWith(ImagePrefix) || !url.startsWith("http")) return
+        if (url.startsWith(FakeAvatarPrefix)) return
         avatarUrls[avatarKey(url)] = url
     }
 
@@ -129,20 +132,16 @@ object RoomSongs {
     fun avatarRoomUrl(source: String?): String? {
         val clean = source?.trim().orEmpty()
         if (clean.isEmpty() || clean.startsWith(ImagePrefix)) return null
-        if (clean.startsWith("http://") || clean.startsWith("https://")) return clean
-        return "https://l2g.local/avatar/" + avatarKey(clean)
+        return FakeAvatarPrefix + avatarKey(clean)
     }
 
     /** Keeps the host's own avatar ready so every guest can load it from this phone. */
     suspend fun prepareHostAvatar(context: Context, source: String?): String? {
         val roomUrl = avatarRoomUrl(source) ?: return null
         val key = avatarKey(roomUrl)
-        if (roomUrl.startsWith("http")) avatarUrls[key] = roomUrl
         val clean = source?.trim().orEmpty()
-        val bytes = withContext(Dispatchers.IO) {
-            if (roomUrl.startsWith("http")) RoomImages.cachedBytes(context, clean, 256)
-            else RoomImages.artBytes(context, clean, 256)
-        }
+        if (clean.startsWith("http://") || clean.startsWith("https://")) avatarUrls[key] = clean
+        val bytes = withContext(Dispatchers.IO) { RoomImages.artBytes(context, clean, 256) }
         if (bytes != null) avatarBytes[key] = bytes
         return roomUrl
     }
