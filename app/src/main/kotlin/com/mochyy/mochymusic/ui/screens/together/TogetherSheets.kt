@@ -82,6 +82,8 @@ import com.mochyy.mochymusic.di.SocialsEntryPoint
 import com.mochyy.mochymusic.eq.AudioFxService
 import com.mochyy.mochymusic.eq.stage.StageSettings
 import com.mochyy.mochymusic.floating.coverAccent
+import com.mochyy.mochymusic.link.AskForLocalNetwork
+import com.mochyy.mochymusic.link.LocalNetworkAccess
 import com.mochyy.mochymusic.social.SocialAccount
 import com.mochyy.mochymusic.together.RoomMember
 import com.mochyy.mochymusic.together.RoomProblem
@@ -385,8 +387,19 @@ internal fun CreateRoomBody(
     var password by rememberSaveable { mutableStateOf("") }
     var making by remember { mutableStateOf(false) }
     val needsPassword = !local && health?.needsPassword == true
+    // android 17 blocks wi-fi traffic to other phones until nearby devices is allowed
+    var localAllowed by remember { mutableStateOf(LocalNetworkAccess.granted(context)) }
+    AskForLocalNetwork(
+        wanted = local && !localAllowed,
+        onGranted = { localAllowed = true },
+        onDenied = { TopToaster.error(context.getString(R.string.together_local_network_needed)) },
+    )
 
     fun make() {
+        if (local && !localAllowed) {
+            TopToaster.error(context.getString(R.string.together_local_network_needed))
+            return
+        }
         making = true
         scope.launch {
             val problem = if (local) together.createLocal(size, roomBased) else together.create(selected, size, roomBased, password.takeIf { needsPassword })
@@ -490,10 +503,18 @@ internal fun JoinRoomBody(
     var joining by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val needsPassword = !local && health?.needsPassword == true
+    // android 17 blocks wi-fi traffic to other phones until nearby devices is allowed
+    var localAllowed by remember { mutableStateOf(LocalNetworkAccess.granted(context)) }
+    AskForLocalNetwork(
+        wanted = local && !localAllowed,
+        onGranted = { localAllowed = true },
+        onDenied = { TopToaster.error(context.getString(R.string.together_local_network_needed)) },
+    )
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
 
-    LaunchedEffect(code, password) {
+    LaunchedEffect(code, password, localAllowed) {
         if (code.length != 6 || joining || (needsPassword && password.isBlank())) return@LaunchedEffect
+        if (local && !localAllowed) return@LaunchedEffect
         joining = true
         val problem = if (local) together.joinLocal(code) else together.join(selected, code, password.takeIf { needsPassword })
         joining = false

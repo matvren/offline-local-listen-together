@@ -164,6 +164,7 @@
     <string name="together_unofficial_app">Mochy\'s official server only allows official Mochy builds.</string>
     <string name="together_signed_out">Sign in on the Socials page to use Mochy\'s server.</string>
     <string name="together_no_room">There\'s no room with that code.</string>
+    <string name="together_local_network_needed">Allow nearby devices for Mochy so it can join a room on your Wi-Fi or hotspot.</string>
     <string name="together_room_full">That room is full.</string>
     <string name="together_bad_password">That password isn\'t right.</string>
     <string name="together_offline">Couldn\'t reach the server. Check your connection and try again.</string>
