@@ -16,6 +16,14 @@ private val RetryWaitsMs = longArrayOf(1_000L, 3_000L)
 // a cover from the web that fails on a dropped connection, a timeout or a busy server is asked for again, instead of leaving its tile blank until the row scrolls away
 object ImageRetry : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+        // a cover or avatar passed over an offline room comes from the host phone, not the internet
+        val model = chain.request.data as? String
+        if (model != null && model.startsWith(com.mochyy.mochymusic.together.local.RoomSongs.ImagePrefix)) {
+            val bytes = com.mochyy.mochymusic.together.local.RoomSongs.loadImage(model)
+            if (bytes != null) {
+                return chain.withRequest(chain.request.newBuilder().data(bytes).build()).proceed()
+            }
+        }
         var result = chain.proceed()
         if (!isFromWeb(chain.request.data)) return result
         if (result is ErrorResult) {
