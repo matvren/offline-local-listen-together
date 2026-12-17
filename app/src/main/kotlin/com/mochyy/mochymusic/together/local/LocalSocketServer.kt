@@ -90,7 +90,8 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
             // the room's album cover, taken from this phone's own image cache
             if (method == "GET" && path.startsWith("/l2g/art/$code/")) {
                 val id = path.removePrefix("/l2g/art/$code/").substringBefore('?').substringBefore('/')
-                val bytes = RoomSongs.artUrlFor(id)?.let { RoomImages.cachedBytes(context, it, 768) }
+                val bytes = RoomSongs.artDataFor(id)
+                    ?: RoomSongs.artUrlFor(id)?.let { RoomImages.artBytes(context, it, 768) }?.also { RoomSongs.putArtData(id, it) }
                 if (bytes != null) respond(output, "200 OK", "image/jpeg", bytes) else respond(output, "404 Not Found", null, null)
                 return
             }
@@ -98,7 +99,7 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
             if (method == "GET" && path.startsWith("/l2g/avatar/$code/")) {
                 val avatarKey = path.removePrefix("/l2g/avatar/$code/").substringBefore('?').substringBefore('/')
                 val bytes = RoomSongs.uploadedAvatar(avatarKey)
-                    ?: RoomSongs.avatarUrlForKey(avatarKey)?.let { RoomImages.cachedBytes(context, it, 256) }
+                    ?: RoomSongs.avatarUrlForKey(avatarKey)?.let { RoomImages.artBytes(context, it, 256) }?.also { RoomSongs.putAvatarBytes(avatarKey, it) }
                 if (bytes != null) respond(output, "200 OK", "image/jpeg", bytes) else respond(output, "404 Not Found", null, null)
                 return
             }

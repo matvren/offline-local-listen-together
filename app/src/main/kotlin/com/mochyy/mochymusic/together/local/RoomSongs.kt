@@ -18,7 +18,7 @@ object RoomSongs {
     const val Path = "/l2g/song/"
     const val CacheKeyPrefix = "l2g|"
 
-    /** Image models for covers and profile pictures passed over the room, loaded by ImageRetry. */
+    /** Image models for covers and profile pictures passed over the room, loaded by RoomImageFetcher. */
     const val ImagePrefix = "l2g:"
 
     /** Tried first, so a guest can still find the host when network discovery doesn't work over a hotspot. */
@@ -33,6 +33,7 @@ object RoomSongs {
 
     // host side: the room's song id -> cover picture url, and avatar key -> avatar url / uploaded bytes
     private val artUrls = ConcurrentHashMap<String, String>()
+    private val artBytes = ConcurrentHashMap<String, ByteArray>()
     private val avatarUrls = ConcurrentHashMap<String, String>()
     private val avatarBytes = ConcurrentHashMap<String, ByteArray>()
 
@@ -53,12 +54,19 @@ object RoomSongs {
         return id
     }
 
-    /** Remembers which cover picture belongs to the room's song [id]. */
+    /** Remembers which cover picture belongs to the room's song [id]; may be a web link or a local file. */
     fun shareArt(id: String, thumb: String?) {
-        if (thumb != null && thumb.startsWith("https://")) artUrls[id] = thumb
+        if (thumb.isNullOrBlank() || thumb.startsWith(ImagePrefix)) return
+        artUrls[id] = thumb
     }
 
     fun artUrlFor(id: String): String? = artUrls[id]
+
+    fun artDataFor(id: String): ByteArray? = artBytes[id]
+
+    fun putArtData(id: String, bytes: ByteArray) {
+        artBytes[id] = bytes
+    }
 
     /** The phone's real song id behind a room song id, so its lyrics row can be found. */
     fun actualMediaId(id: String): String? = shared[id]?.mediaId
@@ -98,9 +106,9 @@ object RoomSongs {
 
     /** A tiny image model Coil can load from the host phone instead of the internet. */
     fun artModel(id: String?, thumb: String?): String? {
-        if (id.isNullOrBlank() || thumb.isNullOrBlank()) return null
+        if (id.isNullOrBlank()) return null
         if (hostBase == null && guestBase == null) return null
-        if (thumb.startsWith(ImagePrefix)) return thumb
+        if (thumb?.startsWith(ImagePrefix) == true) return thumb
         return ImagePrefix + "art:" + id
     }
 
@@ -146,7 +154,7 @@ object RoomSongs {
         }
     }
 
-    /** Loads a room image model from the host phone for the Coil image interceptor. */
+    /** Loads a room image model from the host phone for the Coil image fetcher. */
     fun loadImage(model: String): ByteArray? {
         if (!model.startsWith(ImagePrefix)) return null
         val rest = model.removePrefix(ImagePrefix)
@@ -171,6 +179,7 @@ object RoomSongs {
     fun clear() {
         shared.clear()
         artUrls.clear()
+        artBytes.clear()
         avatarUrls.clear()
         avatarBytes.clear()
         expected.clear()

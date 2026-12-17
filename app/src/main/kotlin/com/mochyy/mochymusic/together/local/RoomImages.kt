@@ -4,6 +4,8 @@ package com.mochyy.mochymusic.together.local
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
@@ -13,6 +15,7 @@ import coil3.toBitmap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import java.io.ByteArrayOutputStream
+import java.net.URL
 
 internal object RoomImages {
     /** JPEG bytes of [url] from the disk cache only, so it never waits on the network; null when not kept. */
@@ -35,5 +38,57 @@ internal object RoomImages {
                 out.toByteArray()
             }
         }.getOrNull()
+    }
+
+    /**
+     * JPEG bytes of a cover or avatar for the room. A web link is read from this phone's cache first and then
+     * fetched, so the hosting phone (which has the connection) can pass it on even if it never showed it yet.
+     * A local file link is read straight from this phone.
+     */
+    fun artBytes(context: Context, source: String, size: Int = 768): ByteArray? {
+        if (source.isBlank()) return null
+        return runCatching {
+            if (source.startsWith("http://") || source.startsWith("https://")) {
+                cachedBytes(context, source, size) ?: downloadBytes(source, size)
+            } else {
+                val uri = Uri.parse(source)
+                val stream = if (uri.scheme == null) java.io.File(source).inputStream() else context.contentResolver.openInputStream(uri)
+                val bitmap = stream?.use { BitmapFactory.decodeStream(it) }
+                bitmap?.let { jpegOf(it, size) }
+            }
+        }.getOrNull()
+    }
+
+    private fun downloadBytes(url: String, size: Int): ByteArray? {
+        val connection = URL(url).openConnection()
+        connection.connectTimeout = 3_000
+        connection.readTimeout = 6_000
+        val bytes = connection.getInputStream().use { input ->
+            val out = ByteArrayOutputStream()
+            val buffer = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                total += n
+                if (total > 6 * 1024 * 1024) return null
+                out.write(buffer, 0, n)
+            }
+            out.toByteArray()
+        }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        return jpegOf(bitmap, size)
+    }
+
+    private fun jpegOf(source: Bitmap, size: Int): ByteArray {
+        val widest = maxOf(source.width, source.height)
+        val bitmap = if (widest > size) {
+            val scale = size.toFloat() / widest
+            Bitmap.createScaledBitmap(source, (source.width * scale).toInt().coerceAtLeast(1), (source.height * scale).toInt().coerceAtLeast(1), true)
+        } else source
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        if (bitmap !== source) bitmap.recycle()
+        return out.toByteArray()
     }
 }
