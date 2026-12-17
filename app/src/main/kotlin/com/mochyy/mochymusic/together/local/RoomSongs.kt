@@ -139,7 +139,7 @@ object RoomSongs {
         val code = roomCode ?: return
         val key = avatarKey(url)
         thread(name = "l2g-avatar", isDaemon = true) {
-            val bytes = RoomImages.cachedBytes(context, url) ?: return@thread
+            val bytes = RoomImages.artBytes(context, url, 256) ?: return@thread
             runCatching {
                 LanHttpClient.execute(
                     "POST",
