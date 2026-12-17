@@ -11,6 +11,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.media3.exoplayer.offline.Download
+import com.mochyy.mochymusic.LocalDownloadUtil
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.di.SocialsEntryPoint
 import com.mochyy.mochymusic.social.SharedTrack
@@ -20,14 +22,16 @@ import dagger.hilt.android.EntryPointAccessors
 
 private val YouTubeId = Regex("^[A-Za-z0-9_-]{11}$")
 
-/** Null unless you're a guest in a room and the song can travel to other phones (it has a youtube id); the host just plays it. */
+/** Null unless you're a guest, the host allows queueing, and the song is downloaded here; the host just plays it. */
 @Composable
 fun rememberRoomSuggest(id: String, title: String, artists: List<String>, durationSeconds: Int?, thumbnail: String?): (() -> Unit)? {
     val context = LocalContext.current
     val together = remember { EntryPointAccessors.fromApplication(context.applicationContext, SocialsEntryPoint::class.java).together() }
+    val downloadUtil = LocalDownloadUtil.current
     val room by together.room.collectAsState()
     val current = room ?: return null
-    if (current.isHost || !YouTubeId.matches(id)) return null
+    if (current.isHost || !current.allowQueue || !YouTubeId.matches(id)) return null
+    if (downloadUtil.downloadStates[id] != Download.STATE_COMPLETED) return null
     return {
         together.suggest(
             SharedTrack(
