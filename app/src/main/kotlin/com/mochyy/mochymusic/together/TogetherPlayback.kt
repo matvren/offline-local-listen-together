@@ -362,7 +362,10 @@ internal class TogetherPlayback(private val together: Together, private val scop
         val conn = connection ?: return
         var track = trackOf(mediaItem, conn.mediaMetadata.value) ?: return together.problem(RoomProblem.CantPlay)
         if (together.room.value?.local == true) {
-            track = track.copy(yt = RoomSongs.offer(mediaItem.mediaId, mediaItem.localConfiguration?.uri))
+            val roomId = RoomSongs.offer(mediaItem.mediaId, mediaItem.localConfiguration?.uri)
+            // the guest gets the cover from this phone's own picture cache instead of the internet
+            RoomSongs.shareArt(roomId, track.thumb)
+            track = track.copy(yt = roomId)
         }
         startJob?.cancel()
         readyJob?.cancel()
