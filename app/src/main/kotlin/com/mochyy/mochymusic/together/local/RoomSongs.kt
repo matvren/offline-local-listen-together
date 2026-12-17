@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.util.Base64
 import java.net.Inet4Address
+import java.net.InetAddress
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
@@ -61,14 +62,43 @@ object RoomSongs {
         base = null
     }
 
-    /** The Wi-Fi gateway, which on a phone's hotspot is the hosting phone itself. */
+    /**
+     * The address the hosting phone can have on the guest's Wi-Fi: the default gateway first, then any route
+     * gateway, then the first address of the subnet for a hotspot with no internet and so no default route.
+     */
     @Suppress("DEPRECATION")
     fun gateway(context: Context): String? {
         val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
-        return manager.allNetworks
-            .filter { manager.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true }
-            .flatMap { manager.getLinkProperties(it)?.routes.orEmpty() }
-            .firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
-            ?.gateway?.hostAddress
+        val out = LinkedHashSet<String>()
+        for (network in manager.allNetworks) {
+            val caps = manager.getNetworkCapabilities(network) ?: continue
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) continue
+            val props = manager.getLinkProperties(network) ?: continue
+            val routes = props.routes
+            routes.filter { it.isDefaultRoute }.forEach { route ->
+                (route.gateway as? Inet4Address)?.hostAddress?.let(out::add)
+            }
+            routes.forEach { route ->
+                (route.gateway as? Inet4Address)?.hostAddress?.let(out::add)
+            }
+            for (link in props.linkAddresses) {
+                val address = link.address as? Inet4Address ?: continue
+                if (address.isLoopbackAddress || address.isLinkLocalAddress) continue
+                val prefix = link.prefixLength.takeIf { it in 1..30 } ?: 24
+                val mask = -1 shl (32 - prefix)
+                val ip = address.address
+                val ipInt = ((ip[0].toInt() and 0xFF) shl 24) or ((ip[1].toInt() and 0xFF) shl 16) or
+                    ((ip[2].toInt() and 0xFF) shl 8) or (ip[3].toInt() and 0xFF)
+                val hostInt = (ipInt and mask) or 1
+                val bytes = byteArrayOf(
+                    ((hostInt ushr 24) and 0xFF).toByte(),
+                    ((hostInt ushr 16) and 0xFF).toByte(),
+                    ((hostInt ushr 8) and 0xFF).toByte(),
+                    (hostInt and 0xFF).toByte(),
+                )
+                (runCatching { InetAddress.getByAddress(bytes) as? Inet4Address }.getOrNull())?.hostAddress?.let(out::add)
+            }
+        }
+        return out.firstOrNull()
     }
 }

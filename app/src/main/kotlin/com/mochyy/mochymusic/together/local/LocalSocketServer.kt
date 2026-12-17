@@ -8,6 +8,7 @@ import kotlinx.serialization.json.JsonObject
 import timber.log.Timber
 import java.io.BufferedInputStream
 import java.io.OutputStream
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.atomic.AtomicInteger
@@ -21,7 +22,18 @@ class LocalSocketServer(private val room: LocalRoom) {
     val port: Int get() = server?.localPort ?: -1
 
     fun start(): Int {
-        val socket = runCatching { ServerSocket(RoomSongs.Port) }.getOrElse { ServerSocket(0) }
+        // reuse lets a fresh room take the fixed port right after an old room's connections close
+        val socket = runCatching {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(RoomSongs.Port))
+            }
+        }.getOrElse {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(0))
+            }
+        }
         server = socket
         OwnPorts.add(socket.localPort)
         thread(name = "l2g-accept", isDaemon = true) { accept(socket) }
