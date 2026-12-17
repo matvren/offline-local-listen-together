@@ -1,0 +1,36 @@
+name: Attach APK to Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Workflow run ID with the app-universal-foss-debug artifact'
+        required: true
+      tag:
+        description: 'Release tag to attach the APK to'
+        required: true
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  attach:
+    name: Attach APK to Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: app-universal-foss-debug
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifact
+
+      - name: Extract APK
+        run: unzip -o artifact/app-universal-foss-debug.zip -d artifact
+
+      - name: Upload APK to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "${{ inputs.tag }}" artifact/app-universal-foss-debug.apk --repo "${{ github.repository }}" --clobber
