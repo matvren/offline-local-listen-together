@@ -106,7 +106,14 @@ internal class TogetherPlayback(private val together: Together, private val scop
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!isHost) {
-                    if (!isQuiet()) guestPaused = !playWhenReady
+                    if (isQuiet()) return
+                    if (!playWhenReady && together.room.value?.allowPause == false) {
+                        guestPaused = false
+                        quiet()
+                        connection?.player?.play()
+                        return
+                    }
+                    guestPaused = !playWhenReady
                     return
                 }
                 if (isQuiet()) return
@@ -213,6 +220,15 @@ internal class TogetherPlayback(private val together: Together, private val scop
         val conn = connection ?: return
         conn.service.roomGuestMode.value = !host
         if (host) conn.service.roomSpeedNudge.value = 1f
+    }
+
+    // the host turned pause off: a listener who was paused here rejoins the room's playback
+    fun onPermissionsChanged() {
+        if (isHost) return
+        if (together.room.value?.allowPause == false && guestPaused) {
+            guestPaused = false
+            followRoom()
+        }
     }
 
     // joining a room that's already playing: load its song where it is now and go
