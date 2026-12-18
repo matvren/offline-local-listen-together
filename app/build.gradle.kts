@@ -35,7 +35,7 @@ extensions.configure<ApplicationExtension> {
         minSdk = 24
         targetSdk = 37
         versionCode = 87
-        versionName = "10.3.3 build#1327"
+        versionName = "10.3.2 build#1326"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
