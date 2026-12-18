@@ -174,28 +174,40 @@ class Together @Inject constructor(
                 room.tick()
             }
         }
-        localHost = LocalHost(room, server, discovery.advertise(code, port), ticks)
+        localHost = LocalHost(room, server, discovery.advertise(code, port) { room.advert() }, ticks)
         localTarget = "127.0.0.1" to port
         enter("local", false, code, "", key, null, size, roomBased, local = true)
         return null
     }
 
-    /** Finds a room on the same wi-fi by its code and joins it. */
-    suspend fun joinLocal(code: String): RoomProblem? {
+    /** Rooms on the same wi-fi or hotspot, for the nearby room cards. */
+    suspend fun nearbyLocal(): List<com.mochyy.mochymusic.together.local.NearbyRoom> = discovery.nearby()
+
+    /** Finds a room on the same wi-fi by its code and joins it; [found] skips discovery when the room card already has its address. */
+    suspend fun joinLocal(code: String, found: Pair<String, Int>? = null): RoomProblem? {
         close()
         // discovery and the hotspot gateway check race, so a hotspot join doesn't wait out the discovery timeout first
-        val found = withTimeoutOrNull<Pair<String, Int>>(6_500L) {
+        val target = found ?: withTimeoutOrNull<Pair<String, Int>>(6_500L) {
             val answer = CompletableDeferred<Pair<String, Int>>()
             val nsd = scope.launch {
                 discovery.find(code)?.let { answer.complete(it) }
             }
             val gateway = scope.launch(Dispatchers.IO) {
-                com.mochyy.mochymusic.together.local.RoomSongs.gateway(context)?.let { host ->
-                    val port = com.mochyy.mochymusic.together.local.RoomSongs.Port
+                val port = com.mochyy.mochymusic.together.local.RoomSongs.Port
+                for (host in com.mochyy.mochymusic.together.local.RoomSongs.gateways(context)) {
+                    if (!isActive) break
                     val hosting = runCatching {
-                        com.mochyy.mochymusic.utils.LanHttpClient.execute("HEAD", "http://$host:$port/l2g/rooms/$code").use { it.isSuccessful }
+                        com.mochyy.mochymusic.utils.LanHttpClient.execute(
+                            "HEAD",
+                            "http://$host:$port/l2g/rooms/$code",
+                            connectTimeoutMs = 800,
+                            readTimeoutMs = 1_000,
+                        ).use { it.isSuccessful }
                     }.getOrDefault(false)
-                    if (hosting) answer.complete(host to port)
+                    if (hosting) {
+                        answer.complete(host to port)
+                        break
+                    }
                 }
             }
             try {
@@ -205,8 +217,8 @@ class Together @Inject constructor(
                 gateway.cancel()
             }
         } ?: return RoomProblem.Refused("no_such_room")
-        com.mochyy.mochymusic.together.local.RoomSongs.joined(found.first, found.second, code)
-        localTarget = found
+        com.mochyy.mochymusic.together.local.RoomSongs.joined(target.first, target.second, code)
+        localTarget = target
         enter("local", false, code, "", null, null, 2, false, local = true)
         return null
     }

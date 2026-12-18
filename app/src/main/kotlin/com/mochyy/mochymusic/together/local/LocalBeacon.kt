@@ -10,6 +10,8 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.URLDecoder
+import java.net.URLEncoder
 import kotlin.concurrent.thread
 
 object LocalBeacon {
@@ -17,8 +19,8 @@ object LocalBeacon {
     const val Port = 47822
     private const val Prefix = "MOCHY2G"
 
-    /** Answers a guest's question about [code] with the host's room port while the room is open. */
-    class Host(private val code: String, private val roomPort: Int) {
+    /** Answers a guest's question about [code], or the room list question with the room's details. */
+    class Host(private val code: String, private val roomPort: Int, private val info: () -> RoomAdvert) {
         @Volatile private var socket: DatagramSocket? = null
         @Volatile private var running = false
 
@@ -42,15 +44,23 @@ object LocalBeacon {
                     return@thread
                 }
                 socket = bound
-                val buffer = ByteArray(256)
+                val buffer = ByteArray(512)
                 while (running && !bound.isClosed) {
                     try {
                         val packet = DatagramPacket(buffer, buffer.size)
                         bound.receive(packet)
                         val question = String(packet.data, packet.offset, packet.length, Charsets.UTF_8).trim()
-                        if (question != "$Prefix?$code") continue
-                        val answer = "$Prefix!$code $roomPort".toByteArray(Charsets.UTF_8)
-                        bound.send(DatagramPacket(answer, answer.size, packet.address, packet.port))
+                        val answer = when {
+                            question == "$Prefix?$code" -> "$Prefix!$code $roomPort"
+                            question == "$Prefix?" -> {
+                                val a = runCatching { info() }.getOrNull() ?: continue
+                                val name = runCatching { URLEncoder.encode(a.hostName, "UTF-8") }.getOrDefault("")
+                                "$Prefix!ROOM ${a.code} $roomPort ${a.songs} ${a.listening} ${a.size} ${if (a.roomBased) 1 else 0} $name"
+                            }
+                            else -> continue
+                        }
+                        val bytes = answer.toByteArray(Charsets.UTF_8)
+                        bound.send(DatagramPacket(bytes, bytes.size, packet.address, packet.port))
                     } catch (_: Exception) {
                         if (bound.isClosed) break
                     }
@@ -84,7 +94,7 @@ object LocalBeacon {
                 runCatching { socket.send(DatagramPacket(question, question.size, broadcast, Port)) }
             }
             runCatching { socket.send(DatagramPacket(question, question.size, InetAddress.getByName("255.255.255.255"), Port)) }
-            val buffer = ByteArray(256)
+            val buffer = ByteArray(512)
             while (true) {
                 val left = deadline - System.currentTimeMillis()
                 if (left <= 0) break
@@ -108,6 +118,82 @@ object LocalBeacon {
             runCatching { socket.close() }
         }
         return null
+    }
+
+    /** Asks every phone on this Wi-Fi/hotspot to list its room; returns every room that answered. */
+    fun discover(context: Context, timeoutMs: Long = 3_000L): List<NearbyRoom> {
+        val targets = wifiSubnets(context)
+        if (targets.isEmpty()) return emptyList()
+        val question = "$Prefix?".toByteArray(Charsets.UTF_8)
+        val deadline = System.currentTimeMillis() + timeoutMs
+        val socket = runCatching {
+            DatagramSocket(null).apply {
+                broadcast = true
+                bind(InetSocketAddress(0))
+            }
+        }.getOrNull() ?: return emptyList()
+        val found = LinkedHashMap<String, NearbyRoom>()
+        try {
+            sendQuestion(socket, question, targets)
+            var lastAsk = System.currentTimeMillis()
+            val buffer = ByteArray(512)
+            while (true) {
+                val now = System.currentTimeMillis()
+                if (now >= deadline) break
+                if (now - lastAsk >= 1_100L) {
+                    sendQuestion(socket, question, targets)
+                    lastAsk = now
+                }
+                socket.soTimeout = (deadline - now).coerceAtMost(400L).toInt().coerceAtLeast(1)
+                val packet = DatagramPacket(buffer, buffer.size)
+                try {
+                    socket.receive(packet)
+                } catch (_: java.net.SocketTimeoutException) {
+                    continue
+                }
+                val reply = String(packet.data, packet.offset, packet.length, Charsets.UTF_8).trim()
+                val host = packet.address?.hostAddress ?: continue
+                val room = parseRoom(reply, host) ?: continue
+                found[room.code] = room
+            }
+        } catch (_: Exception) {
+            // no answer on this network
+        } finally {
+            runCatching { socket.close() }
+        }
+        return found.values.toList()
+    }
+
+    private fun sendQuestion(socket: DatagramSocket, question: ByteArray, targets: List<Inet4Address>) {
+        for (broadcast in targets) {
+            runCatching { socket.send(DatagramPacket(question, question.size, broadcast, Port)) }
+        }
+        runCatching { socket.send(DatagramPacket(question, question.size, InetAddress.getByName("255.255.255.255"), Port)) }
+    }
+
+    // MOCHY2G!ROOM <code> <port> <songs> <listening> <size> <roomBased 0/1> <urlencoded host name>
+    private fun parseRoom(reply: String, host: String): NearbyRoom? {
+        val parts = reply.split(' ', limit = 8)
+        if (parts.size < 7 || parts[0] != "$Prefix!ROOM") return null
+        val code = parts[1]
+        if (code.length != 6 || code.any { !it.isDigit() }) return null
+        val port = parts[2].toIntOrNull() ?: return null
+        if (port !in 1..65535) return null
+        val songs = parts[3].toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val listening = parts[4].toIntOrNull()?.coerceAtLeast(0) ?: 0
+        val size = parts[5].toIntOrNull()?.coerceIn(2, 6) ?: 2
+        val roomBased = parts[6] == "1"
+        val hostName = parts.getOrNull(7)?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrNull() }.orEmpty().take(64)
+        return NearbyRoom(
+            code = code,
+            host = host,
+            port = port,
+            hostName = hostName,
+            songs = songs,
+            listening = listening,
+            size = size,
+            roomBased = roomBased,
+        )
     }
 
     /** Broadcast address of every IPv4 Wi-Fi network this phone is on, using its real prefix where known. */

@@ -6,6 +6,9 @@ import android.content.Context
 import com.mochyy.mochymusic.utils.LanHttpClient
 import com.mochyy.mochymusic.utils.OwnPorts
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import timber.log.Timber
 import java.io.BufferedInputStream
 import java.io.OutputStream
@@ -77,9 +80,16 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
             val (line, headers) = WsFrames.readHead(input) ?: return
             val method = line.substringBefore(' ')
             val path = line.substringAfter(' ').substringBefore(' ')
-            // lets a guest check this phone really hosts the room before showing it
-            if (method == "HEAD" && path == "/l2g/rooms/${room.code}") {
-                output.write("HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+            // lets another phone list this room, or check this phone really hosts it, before joining
+            if ((method == "GET" || method == "HEAD") && (path == "/l2g/rooms" || path == "/l2g/rooms/${room.code}")) {
+                val advert = room.advert()
+                val payload = if (path == "/l2g/rooms") {
+                    buildJsonObject { put("rooms", buildJsonArray { add(roomJson(advert)) }) }
+                } else {
+                    roomJson(advert)
+                }
+                val bytes = if (method == "HEAD") null else payload.toString().toByteArray(Charsets.UTF_8)
+                respond(output, "200 OK", if (bytes != null) "application/json; charset=utf-8" else null, bytes)
                 return
             }
             val songs = "${RoomSongs.Path}${room.code}/"
@@ -256,6 +266,15 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
         }
 
         fun release() = writer.shutdown()
+    }
+
+    private fun roomJson(a: RoomAdvert) = buildJsonObject {
+        put("code", a.code)
+        put("hostName", a.hostName)
+        put("songs", a.songs)
+        put("listening", a.listening)
+        put("size", a.size)
+        put("roomBased", a.roomBased)
     }
 
     private fun respond(output: OutputStream, status: String, type: String?, bytes: ByteArray?) {

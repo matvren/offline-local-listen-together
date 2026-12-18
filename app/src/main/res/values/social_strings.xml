@@ -133,6 +133,18 @@
     <string name="together_make_room">Make room</string>
     <string name="together_join_title">Join room</string>
     <string name="together_enter_code">enter room code</string>
+    <string name="together_nearby">Rooms nearby</string>
+    <string name="together_nearby_hint">Rooms on the same Wi-Fi or hotspot show up here.</string>
+    <string name="together_nearby_scanning">Looking for rooms nearby…</string>
+    <string name="together_nearby_none">No rooms found yet. Make sure the host made a room and you are on the same Wi-Fi or hotspot.</string>
+    <string name="together_nearby_refresh">Refresh</string>
+    <string name="together_nearby_manual">or enter room code</string>
+    <string name="together_nearby_host_fallback">Room host</string>
+    <string name="together_nearby_join">Join</string>
+    <plurals name="together_nearby_songs">
+        <item quantity="one">%d song</item>
+        <item quantity="other">%d songs</item>
+    </plurals>
     <string name="together_password">Room password</string>
     <string name="together_seat_title">Room #%1$s</string>
     <string name="together_seat_welcome">Welcome! You\'re in %1$s\'s room. The host turned on room based listen together, so pick your seat!</string>

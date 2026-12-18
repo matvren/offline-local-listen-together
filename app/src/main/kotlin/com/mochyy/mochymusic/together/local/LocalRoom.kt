@@ -26,6 +26,16 @@ interface LocalConn {
     fun close(code: Int, reason: String)
 }
 
+/** What another phone on the network can see about this room before joining. */
+data class RoomAdvert(
+    val code: String,
+    val hostName: String,
+    val songs: Int,
+    val listening: Int,
+    val size: Int,
+    val roomBased: Boolean,
+)
+
 class LocalRoom(
     val code: String,
     private var hostKey: String,
@@ -116,6 +126,17 @@ class LocalRoom(
             else -> error(conn, "unknown", type)
         }
     }
+
+    /** The room's public card: host name, song count and how many people are listening. */
+    @Synchronized
+    fun advert(): RoomAdvert = RoomAdvert(
+        code = code,
+        hostName = members.firstOrNull { it.host }?.name?.trim()?.takeIf { it.isNotEmpty() } ?: "Host",
+        songs = suggestions.size,
+        listening = members.count { it.awaySince == null },
+        size = size,
+        roomBased = roomBased,
+    )
 
     /** The soonest moment something times out, so the host knows when to call [tick]. */
     @Synchronized

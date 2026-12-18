@@ -92,6 +92,7 @@ import com.mochyy.mochymusic.together.ServerCheck
 import com.mochyy.mochymusic.together.ServerHealth
 import com.mochyy.mochymusic.together.Together
 import com.mochyy.mochymusic.together.TogetherServers
+import com.mochyy.mochymusic.together.local.NearbyRoom
 import com.mochyy.mochymusic.ui.component.AppSwitch
 import com.mochyy.mochymusic.ui.component.CodeBoxes
 import com.mochyy.mochymusic.ui.component.Material3MenuGroup
@@ -115,6 +116,7 @@ import com.mochyy.mochymusic.ui.theme.RoundedCornerShape
 import com.mochyy.mochymusic.utils.dataStore
 import com.mochyy.mochymusic.utils.rememberPreference
 import dagger.hilt.android.EntryPointAccessors
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
@@ -503,6 +505,10 @@ internal fun JoinRoomBody(
     var joining by remember { mutableStateOf(false) }
     val focus = remember { FocusRequester() }
     val needsPassword = !local && health?.needsPassword == true
+    val scope = rememberCoroutineScope()
+    var nearby by remember { mutableStateOf<List<NearbyRoom>>(emptyList()) }
+    var scanned by remember { mutableStateOf(false) }
+    var refresh by remember { mutableIntStateOf(0) }
     // android 17 blocks wi-fi traffic to other phones until nearby devices is allowed
     var localAllowed by remember { mutableStateOf(LocalNetworkAccess.granted(context)) }
     AskForLocalNetwork(
@@ -511,6 +517,32 @@ internal fun JoinRoomBody(
         onDenied = { TopToaster.error(context.getString(R.string.together_local_network_needed)) },
     )
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+
+    // keep looking for local rooms while this screen is open, so a host that just made one shows up
+    LaunchedEffect(local, localAllowed, refresh) {
+        if (!local || !localAllowed) return@LaunchedEffect
+        while (true) {
+            val found = runCatching { together.nearbyLocal() }.getOrNull()
+            if (found != null) nearby = found
+            scanned = true
+            delay(4_000)
+        }
+    }
+
+    fun joinFound(room: NearbyRoom) {
+        if (joining) return
+        joining = true
+        scope.launch {
+            val problem = together.joinLocal(room.code, room.host to room.port)
+            joining = false
+            if (problem == null) {
+                onEntered()
+            } else {
+                TopToaster.error(context.getString(problemText(problem)))
+                refresh++
+            }
+        }
+    }
 
     LaunchedEffect(code, password, localAllowed) {
         if (code.length != 6 || joining || (needsPassword && password.isBlank())) return@LaunchedEffect
@@ -530,6 +562,7 @@ internal fun JoinRoomBody(
     Column(
         Modifier
             .fillMaxWidth()
+            .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
             .padding(start = 22.dp, end = 22.dp, top = topPadding, bottom = 28.dp),
     ) {
@@ -537,8 +570,49 @@ internal fun JoinRoomBody(
         Spacer(Modifier.height(18.dp))
         SocialText(stringResource(R.string.together_join_title), 32.sp, weight = FontWeight.Bold, tracking = -0.045f)
         Spacer(Modifier.height(4.dp))
-        SocialText(stringResource(R.string.together_enter_code), 14.sp, color = Color(0xFFB4B4BA))
-        Spacer(Modifier.height(14.dp))
+        SocialText(
+            stringResource(if (local) R.string.together_nearby_hint else R.string.together_enter_code),
+            14.sp,
+            color = Color(0xFFB4B4BA),
+        )
+        if (local) {
+            Spacer(Modifier.height(18.dp))
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                SocialText(
+                    stringResource(R.string.together_nearby),
+                    15.sp,
+                    weight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                SocialPill(
+                    stringResource(R.string.together_nearby_refresh),
+                    onClick = {
+                        scanned = false
+                        refresh++
+                    },
+                    icon = R.drawable.refresh,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            if (nearby.isEmpty()) {
+                SocialText(
+                    stringResource(if (scanned) R.string.together_nearby_none else R.string.together_nearby_scanning),
+                    13.sp,
+                    color = Color(0xFFB4B4BA),
+                    weight = FontWeight.Normal,
+                    maxLines = 3,
+                )
+            } else {
+                for (room in nearby) {
+                    NearbyRoomCard(room) { joinFound(room) }
+                }
+            }
+            Spacer(Modifier.height(18.dp))
+            SocialText(stringResource(R.string.together_nearby_manual), 14.sp, color = Color(0xFFB4B4BA))
+            Spacer(Modifier.height(12.dp))
+        } else {
+            Spacer(Modifier.height(14.dp))
+        }
         CodeBoxes(
             code = code,
             focus = focus,
@@ -552,6 +626,36 @@ internal fun JoinRoomBody(
             Spacer(Modifier.height(14.dp))
             PasswordField(password) { password = it }
         }
+    }
+}
+
+@Composable
+private fun NearbyRoomCard(room: NearbyRoom, onJoin: () -> Unit) {
+    val hostName = room.hostName.ifBlank { stringResource(R.string.together_nearby_host_fallback) }
+    val songs = pluralStringResource(R.plurals.together_nearby_songs, room.songs, room.songs)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color(0xFF2E2E32))
+            .clickable(onClick = onJoin)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) {
+        Column(Modifier.weight(1f)) {
+            SocialText(hostName, 15.sp, weight = FontWeight.SemiBold, maxLines = 1)
+            Spacer(Modifier.height(3.dp))
+            SocialText(
+                "$songs · ${room.listening}/${room.size} · #${room.code}",
+                12.sp,
+                color = Color(0xFFB4B4BA),
+                weight = FontWeight.Normal,
+                maxLines = 1,
+            )
+        }
+        SocialText(stringResource(R.string.together_nearby_join), 13.sp, color = Color(0xFF7EC5D1), weight = FontWeight.SemiBold)
     }
 }
 

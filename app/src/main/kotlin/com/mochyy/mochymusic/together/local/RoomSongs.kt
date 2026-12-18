@@ -332,8 +332,11 @@ object RoomSongs {
      * gateway, then the first address of the subnet for a hotspot with no internet and so no default route.
      */
     @Suppress("DEPRECATION")
-    fun gateway(context: Context): String? {
-        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return null
+    fun gateway(context: Context): String? = gateways(context).firstOrNull()
+
+    /** Every address a hosting phone can have on the guest's Wi-Fi, best guess first. */
+    fun gateways(context: Context): List<String> {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return emptyList()
         val out = LinkedHashSet<String>()
         for (network in manager.allNetworks) {
             val caps = manager.getNetworkCapabilities(network) ?: continue
@@ -364,6 +367,6 @@ object RoomSongs {
                 (runCatching { InetAddress.getByAddress(bytes) as? Inet4Address }.getOrNull())?.hostAddress?.let(out::add)
             }
         }
-        return out.firstOrNull()
+        return out.toList()
     }
 }
