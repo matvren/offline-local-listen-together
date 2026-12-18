@@ -362,6 +362,7 @@ fun TransportCircles(tones: StyleTones, size: Dp = 30.dp, vertical: Boolean = fa
     if (com.mochyy.mochymusic.ui.utils.isTvLayout()) return
     val connection = LocalPlayerConnection.current ?: return
     val transport by connection.uiState.transportState.collectAsState()
+    val canPause = com.mochyy.mochymusic.ui.screens.together.rememberRoomCanPause()
     val scope = rememberCoroutineScope()
     // the flagship's running triangles, each a step on with every press
     val previous = remember { SkipCycleState() }
@@ -380,13 +381,16 @@ fun TransportCircles(tones: StyleTones, size: Dp = 30.dp, vertical: Boolean = fa
         StyleCircle(
             tones = tones,
             size = size,
+            enabled = canPause,
             glyph = { tint -> AnimatedPlayGlyph(playing = transport.isPlaying, color = tint, height = size * CirclePlayHeight) },
             onClick = {
-                if (transport.playbackState == Player.STATE_ENDED) {
-                    connection.player.seekTo(0, 0)
-                    connection.player.playWhenReady = true
-                } else {
-                    connection.togglePlayPause()
+                if (canPause) {
+                    if (transport.playbackState == Player.STATE_ENDED) {
+                        connection.player.seekTo(0, 0)
+                        connection.player.playWhenReady = true
+                    } else {
+                        connection.togglePlayPause()
+                    }
                 }
             },
         )

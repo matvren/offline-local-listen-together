@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonObject
 import timber.log.Timber
 import java.io.BufferedInputStream
 import java.io.OutputStream
+import java.io.File
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -84,6 +85,42 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
             val songs = "${RoomSongs.Path}${room.code}/"
             if ((method == "GET" || method == "HEAD") && path.startsWith(songs)) {
                 SongHttp.serve(method, headers["range"], output) { RoomSongs.open(path.removePrefix(songs), it) }
+                return
+            }
+            // a guest sends a downloaded song here before suggesting it, so the host can queue it offline
+            if (method == "POST" && path.startsWith(songs)) {
+                val id = path.removePrefix(songs).substringBefore('?').substringBefore('/')
+                val length = headers["content-length"]?.toLongOrNull() ?: -1L
+                if (!RoomSongs.validRoomId(id) || length !in 1..MaxSongBytes) {
+                    respond(output, "413 Payload Too Large", null, null)
+                    return
+                }
+                socket.soTimeout = SongUploadTimeoutMs
+                val dir = File(context.cacheDir, "l2g-suggestions").apply { mkdirs() }
+                val temp = File.createTempFile("song-", ".part", dir)
+                try {
+                    var left = length
+                    temp.outputStream().buffered(64 * 1024).use { out ->
+                        val buffer = ByteArray(64 * 1024)
+                        while (left > 0) {
+                            val n = input.read(buffer, 0, minOf(left, buffer.size.toLong()).toInt())
+                            if (n < 0) throw java.io.EOFException()
+                            out.write(buffer, 0, n)
+                            left -= n
+                        }
+                    }
+                    val file = File(dir, id)
+                    if (!temp.renameTo(file)) {
+                        temp.copyTo(file, overwrite = true)
+                        temp.delete()
+                    }
+                    RoomSongs.putSuggestedFile(id, file)
+                    respond(output, "204 No Content", null, null)
+                } catch (e: Exception) {
+                    runCatching { temp.delete() }
+                    Timber.tag("Together").d("song upload failed: ${e.message}")
+                    respond(output, "500 Internal Server Error", null, null)
+                }
                 return
             }
             val code = room.code
@@ -190,6 +227,8 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
     private companion object {
         const val MaxGuests = 32
         const val MaxAvatarBytes = 512 * 1024
+        const val MaxSongBytes = 512L * 1024 * 1024
+        const val SongUploadTimeoutMs = 120_000
         const val HandshakeTimeoutMs = 5_000
         const val IdleTimeoutMs = 60_000
     }

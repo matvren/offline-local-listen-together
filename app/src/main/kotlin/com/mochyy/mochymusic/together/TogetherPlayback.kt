@@ -92,6 +92,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
         conn.service.roomMode.value = true
         if (together.room.value?.local == true) RoomSongs.opener = conn.service::openRoomSong
         conn.service.roomGuestMode.value = !isHost
+        syncPausePermission(conn)
         val player = { conn.player }
         val roomListener = object : Player.Listener {
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -201,6 +202,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
             conn.service.roomSpeedNudge.value = 1f
             conn.service.roomMode.value = false
             conn.service.roomGuestMode.value = false
+            conn.service.roomAllowPause.value = true
             conn.service.dropRoomSongCache()
         }
         listOf(driftJob, heartbeatJob, startJob, readyJob, barrierWatchdogJob).forEach { it?.cancel() }
@@ -226,11 +228,18 @@ internal class TogetherPlayback(private val together: Together, private val scop
     fun syncRole(host: Boolean) {
         val conn = connection ?: return
         conn.service.roomGuestMode.value = !host
+        syncPausePermission(conn)
         if (host) conn.service.roomSpeedNudge.value = 1f
+    }
+
+    private fun syncPausePermission(conn: PlayerConnection? = connection) {
+        val room = together.room.value
+        conn?.service?.roomAllowPause?.value = room?.let { if (it.isHost) true else it.allowPause } ?: true
     }
 
     // the host turned pause off: a listener who was paused here rejoins the room's playback
     fun onPermissionsChanged() {
+        syncPausePermission()
         if (isHost) return
         if (together.room.value?.allowPause == false && guestPaused) {
             guestPaused = false
@@ -250,6 +259,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
             return
         }
         conn.service.roomGuestMode.value = !isHost
+        syncPausePermission(conn)
         if (isHost) {
             val currentItem = conn.player.currentMediaItem
             if (roomState.track == null && currentItem != null) {
@@ -618,7 +628,10 @@ internal class TogetherPlayback(private val together: Together, private val scop
 
     private fun mediaItemOf(track: SharedTrack, suggestedBy: String? = null): MediaItem? {
         val id = track.yt ?: return null
-        if (together.room.value?.local == true && !isHost) RoomSongs.expect(id)
+        val localRoom = together.room.value?.local == true
+        if (localRoom && !isHost) RoomSongs.expect(id)
+        // the guest sent this song's bytes before suggesting it, so the host plays the file rather than the internet
+        val localUri = if (localRoom && isHost) RoomSongs.suggestedFile(id)?.toURI()?.toString() else null
         return MediaMetadata(
             id = id,
             title = track.title,
@@ -626,6 +639,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
             duration = ((track.durationMs ?: 0) / 1000).toInt().takeIf { it > 0 } ?: -1,
             thumbnailUrl = track.thumb,
             suggestedBy = suggestedBy?.takeIf { it.isNotBlank() },
+            localUri = localUri,
         ).toMediaItem()
     }
 

@@ -151,6 +151,7 @@ internal fun StyleFrame(
     content: @Composable BoxScope.(landscape: Boolean, menuOpen: Boolean, setMenuOpen: (Boolean) -> Unit) -> Unit,
 ) {
     val connection = LocalPlayerConnection.current
+    val canPause = com.mochyy.mochymusic.ui.screens.together.rememberRoomCanPause()
     var menuOpen by remember { mutableStateOf(false) }
     StyleStage(
         tones = tones,
@@ -173,7 +174,7 @@ internal fun StyleFrame(
                 .styleGestures(
                     enabled = !preview && connection != null,
                     interactive = LocalStyleInteractive.current,
-                    onToggle = { connection?.togglePlayPause() },
+                    onToggle = { if (canPause) connection?.togglePlayPause() },
                     carousel = rememberStyleCarousel(preview),
                     player = { connection?.player },
                 ),

@@ -127,6 +127,7 @@ fun PlayerTransportRow(
     val together = remember(context) { EntryPointAccessors.fromApplication(context.applicationContext, SocialsEntryPoint::class.java).together() }
     val room by together.room.collectAsState()
     val canPause = room?.let { if (it.isHost) true else it.allowPause } ?: true
+    // the same gate on the buttons of the player's other styles
 
     val holdSpeed = remember(playerConnection) { HoldSpeed(playerConnection.player) }
     // A hold that outlives the row (the player closed under the finger) still lets go.
@@ -161,7 +162,7 @@ fun PlayerTransportRow(
                     playerConnection.player.seekTo(0, 0)
                     playerConnection.player.playWhenReady = true
                 } else {
-                    playerConnection.player.playWhenReady = !playerConnection.player.playWhenReady
+                    playerConnection.togglePlayPause()
                 }
             },
             onNext = playerConnection::seekToNext,

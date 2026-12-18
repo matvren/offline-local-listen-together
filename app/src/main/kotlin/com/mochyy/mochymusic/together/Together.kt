@@ -4,8 +4,11 @@ package com.mochyy.mochymusic.together
 
 import android.content.Context
 import android.os.SystemClock
+import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.ProfilePicUriKey
 import com.mochyy.mochymusic.constants.UsernameKey
+import com.mochyy.mochymusic.playback.DownloadUtil
+import com.mochyy.mochymusic.ui.component.TopToaster
 import com.mochyy.mochymusic.eq.audio.SeatSound
 import com.mochyy.mochymusic.eq.stage.StageObject
 import com.mochyy.mochymusic.eq.stage.StagePresets
@@ -63,6 +66,7 @@ class Together @Inject constructor(
     @ApplicationContext private val context: Context,
     private val socials: Socials,
     private val audioLab: com.mochyy.mochymusic.eq.AudioLabStore,
+    private val downloads: DownloadUtil,
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val json = Json { ignoreUnknownKeys = true }
@@ -284,6 +288,53 @@ class Together @Inject constructor(
         put("t", "suggest")
         put("track", json.encodeToJsonElement(SharedTrack.serializer(), track))
     })
+
+    /** Sends a saved song to a local host first, then suggests it to the room. */
+    fun suggestSavedSong(
+        id: String,
+        title: String,
+        artists: List<String>,
+        durationSeconds: Int?,
+        thumbnail: String?,
+        isLocalFile: Boolean,
+        localUri: String?,
+    ) {
+        val current = _room.value ?: return
+        val local = current.local
+        val roomId = if (local) com.mochyy.mochymusic.together.local.RoomSongs.roomIdFor(id) else id
+        scope.launch {
+            val sent = if (!local) {
+                true
+            } else {
+                withContext(Dispatchers.IO) {
+                    val audio = savedAudio(context, downloads, id, isLocalFile, localUri)
+                    if (audio == null) {
+                        false
+                    } else {
+                        try {
+                            com.mochyy.mochymusic.together.local.RoomSongs.uploadSuggestedSong(current.code, roomId, audio.length, audio.open)
+                        } finally {
+                            audio.cleanup?.invoke()
+                        }
+                    }
+                }
+            }
+            if (sent) {
+                suggest(
+                    SharedTrack(
+                        yt = roomId,
+                        title = title,
+                        artists = artists,
+                        durationMs = durationSeconds?.takeIf { it > 0 }?.let { it * 1000L },
+                        thumb = thumbnail?.takeIf { it.startsWith("https://") },
+                    ),
+                )
+                TopToaster.show(context.getString(R.string.together_suggested), iconRes = R.drawable.connect_people)
+            } else {
+                TopToaster.show(context.getString(R.string.together_suggest_failed), iconRes = R.drawable.connect_people)
+            }
+        }
+    }
 
     fun kick(memberId: String) = send(buildJsonObject {
         put("t", "kick")

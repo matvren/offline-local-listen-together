@@ -931,6 +931,7 @@ class PlayerConnection(
     }
 
     fun togglePlayPauseHere() {
+        if (!service.roomAllowPause.value) return
         try {
             val castHandler = service.castConnectionHandler
             if (castHandler?.isCasting?.value == true) {

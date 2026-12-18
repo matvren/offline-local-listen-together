@@ -967,6 +967,8 @@ class MusicService :
 
     /** true while following a host as a guest in a listen 2gather room: disables local autoplay, crossfade/crossmix, skip-on-failure, and deferred transport transitions so the guest stays locked to the room's single track */
     val roomGuestMode = MutableStateFlow(false)
+    // listener pause is blocked while the host has pause off
+    val roomAllowPause = MutableStateFlow(true)
 
     /** a tiny speed change (0.985 to 1.015) that pulls this phone back in step with the room; 1 outside a room */
     val roomSpeedNudge = MutableStateFlow(1f)

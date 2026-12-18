@@ -10,6 +10,8 @@ import android.util.Base64
 import com.mochyy.mochymusic.utils.LanHttpClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.InputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.security.MessageDigest
@@ -44,13 +46,51 @@ object RoomSongs {
     @Volatile private var hostBase: String? = null
     @Volatile private var roomCode: String? = null
     private val expected = ConcurrentHashMap.newKeySet<String>()
+    // host side: downloaded songs guests sent with a suggestion, so the host can play them offline
+    private val suggestedFiles = ConcurrentHashMap<String, File>()
 
     /** The room's id for a song: a YouTube id as it is, anything else (an imported file) hashed to the same shape. */
+    fun roomIdFor(mediaId: String): String = if (YouTubeId.matches(mediaId)) mediaId else {
+        val hash = MessageDigest.getInstance("SHA-256").digest(mediaId.toByteArray())
+        Base64.encodeToString(hash, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP).take(11)
+    }
+
+    fun validRoomId(id: String): Boolean = YouTubeId.matches(id)
+
+    fun putSuggestedFile(id: String, file: File) {
+        suggestedFiles.put(id, file)?.let { old -> if (old != file) runCatching { old.delete() } }
+    }
+
+    fun suggestedFile(id: String): File? = suggestedFiles[id]?.takeIf { it.isFile }
+
+    /** Sends a guest's downloaded song to the host before the suggestion, so the host can play it without internet. */
+    fun uploadSuggestedSong(code: String, id: String, length: Long, open: () -> InputStream): Boolean {
+        val host = guestBase ?: return false
+        if (length <= 0L) return false
+        return runCatching {
+            open().use { input ->
+                LanHttpClient.executeStream(
+                    method = "POST",
+                    url = "$host/l2g/song/$code/$id",
+                    headers = mapOf("Content-Type" to "application/octet-stream"),
+                    bodyLength = length,
+                    connectTimeoutMs = 5_000,
+                    readTimeoutMs = 120_000,
+                    allowLoopback = true,
+                ) { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        out.write(buffer, 0, n)
+                    }
+                }.use { it.isSuccessful }
+            }
+        }.getOrDefault(false)
+    }
+
     fun offer(mediaId: String, uri: Uri?): String {
-        val id = if (YouTubeId.matches(mediaId)) mediaId else {
-            val hash = MessageDigest.getInstance("SHA-256").digest(mediaId.toByteArray())
-            Base64.encodeToString(hash, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP).take(11)
-        }
+        val id = roomIdFor(mediaId)
         shared[id] = Shared(mediaId, uri?.takeIf { it.scheme == "content" || it.scheme == "file" })
         return id
     }
@@ -206,6 +246,8 @@ object RoomSongs {
 
     fun clear() {
         shared.clear()
+        suggestedFiles.values.forEach { file -> runCatching { file.delete() } }
+        suggestedFiles.clear()
         artUrls.clear()
         artBytes.clear()
         avatarUrls.clear()

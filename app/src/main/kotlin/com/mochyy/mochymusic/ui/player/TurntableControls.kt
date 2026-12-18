@@ -160,6 +160,7 @@ fun TurntablePills(modifier: Modifier = Modifier, likeBurst: LikeBurstState? = n
     val connection = LocalPlayerConnection.current ?: return
     val track by connection.uiState.trackInfo.collectAsState()
     val transport by connection.uiState.transportState.collectAsState()
+    val canPause = com.mochyy.mochymusic.ui.screens.together.rememberRoomCanPause()
 
     val holdSpeed = remember(connection) { HoldSpeed(connection.player) }
     DisposableEffect(holdSpeed) { onDispose { holdSpeed.end() } }
@@ -197,12 +198,15 @@ fun TurntablePills(modifier: Modifier = Modifier, likeBurst: LikeBurstState? = n
                 flagshipGlyph = true,
                 isPlaying = transport.isPlaying,
                 playbackState = transport.playbackState,
+                enabled = canPause,
                 onClick = {
-                    if (transport.playbackState == Player.STATE_ENDED) {
-                        connection.player.seekTo(0, 0)
-                        connection.player.playWhenReady = true
-                    } else {
-                        connection.togglePlayPause()
+                    if (canPause) {
+                        if (transport.playbackState == Player.STATE_ENDED) {
+                            connection.player.seekTo(0, 0)
+                            connection.player.playWhenReady = true
+                        } else {
+                            connection.togglePlayPause()
+                        }
                     }
                 },
                 tint = Color.White,
