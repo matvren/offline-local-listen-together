@@ -152,7 +152,7 @@ class LocalDiscovery(context: Context) {
     private fun bracket(host: String): String = if (':' in host) "[$host]" else host
 
     private fun codeOf(info: NsdServiceInfo): String? {
-        val attr = runCatching { info.getAttribute("code") }.getOrNull()?.toString(Charsets.UTF_8)?.trim()
+        val attr = runCatching { info.attributes["code"] }.getOrNull()?.toString(Charsets.UTF_8)?.trim()
         if (attr != null && CodePattern.matches(attr)) return attr
         val fromName = info.serviceName?.removePrefix(NamePrefix)?.trimEnd('.').orEmpty()
         return fromName.takeIf { CodePattern.matches(it) }
