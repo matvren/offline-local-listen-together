@@ -358,6 +358,7 @@ private fun CollapsedInlineBar(
 ) {
     val pillHeight = cfg.collapsedHeight
     val connection = LocalPlayerConnection.current
+    val canPause = com.mochyy.mochymusic.ui.screens.together.rememberRoomCanPause()
     val sheetState = LocalPlayerBottomSheetState.current
     val media by (connection?.mediaMetadata ?: EmptyNavMetaFlow).collectAsState()
     val playing by (connection?.isPlaying ?: EmptyNavBoolFlow).collectAsState()
@@ -476,7 +477,8 @@ private fun CollapsedInlineBar(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(CircleShape)
-                                    .clickable { connection?.togglePlayPause() },
+                                    .graphicsLayer { alpha = if (canPause) 1f else 0.36f }
+                                    .clickable(enabled = canPause) { if (canPause) connection?.togglePlayPause() },
                             ) {
                                 Icon(
                                     painter = painterResource(if (playing) R.drawable.pause else R.drawable.play),

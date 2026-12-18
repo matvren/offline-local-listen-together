@@ -3,6 +3,7 @@
 package com.mochyy.mochymusic.together
 
 import android.content.Context
+import android.net.Uri
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.SystemClock
@@ -630,14 +631,18 @@ internal class TogetherPlayback(private val together: Together, private val scop
         val id = track.yt ?: return null
         val localRoom = together.room.value?.local == true
         if (localRoom && !isHost) RoomSongs.expect(id)
-        // the guest sent this song's bytes before suggesting it, so the host plays the file rather than the internet
-        val localUri = if (localRoom && isHost) RoomSongs.suggestedFile(id)?.toURI()?.toString() else null
+        // the guest sent this song's bytes before suggesting it; both phones keep a copy, so neither waits on the network
+        val localUri = if (localRoom) RoomSongs.suggestedFile(id)?.let { Uri.fromFile(it).toString() } else null
+        // a suggestion with no song file on this phone must not enter the queue as an unplayable internet track
+        if (localRoom && suggestedBy != null && localUri == null) return null
+        // in an offline room every cover comes from the host phone's own picture cache or the bytes the guest sent
+        val thumbnail = if (localRoom) RoomSongs.ImagePrefix + "art:" + id else track.thumb
         return MediaMetadata(
             id = id,
             title = track.title,
             artists = track.artists.map { MediaMetadata.Artist(id = null, name = it) },
             duration = ((track.durationMs ?: 0) / 1000).toInt().takeIf { it > 0 } ?: -1,
-            thumbnailUrl = track.thumb,
+            thumbnailUrl = thumbnail,
             suggestedBy = suggestedBy?.takeIf { it.isNotBlank() },
             localUri = localUri,
         ).toMediaItem()

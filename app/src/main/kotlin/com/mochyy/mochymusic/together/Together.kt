@@ -307,12 +307,21 @@ class Together @Inject constructor(
                 true
             } else {
                 withContext(Dispatchers.IO) {
+                    val rooms = com.mochyy.mochymusic.together.local.RoomSongs
+                    val song = runCatching { downloads.database.song(id).first()?.song }.getOrNull()
+                    val coverSource = song?.thumbnailUrl?.takeIf { it.isNotBlank() } ?: thumbnail?.takeIf { it.isNotBlank() }
+                    val coverBytes = coverSource?.let { runCatching { com.mochyy.mochymusic.together.local.RoomImages.artBytes(context, it, 768) }.getOrNull() }
+                    if (coverBytes != null) rooms.uploadSuggestedArt(current.code, roomId, coverBytes)
+                    val lyrics = runCatching { downloads.database.lyrics(id).first() }.getOrNull()?.lyrics
+                        ?.takeIf { it.isNotBlank() && it != com.mochyy.mochymusic.db.entities.LyricsEntity.LYRICS_NOT_FOUND }
+                    if (lyrics != null) rooms.uploadSuggestedLyrics(current.code, roomId, lyrics)
                     val audio = savedAudio(context, downloads, id, isLocalFile, localUri)
                     if (audio == null) {
                         false
                     } else {
                         try {
-                            com.mochyy.mochymusic.together.local.RoomSongs.uploadSuggestedSong(current.code, roomId, audio.length, audio.open)
+                            // keep our own copy too, so this phone doesn't stream its own suggestion back from the host
+                            rooms.uploadSuggestedSong(current.code, roomId, audio.length, java.io.File(context.cacheDir, "l2g-suggestions"), audio.open)
                         } finally {
                             audio.cleanup?.invoke()
                         }

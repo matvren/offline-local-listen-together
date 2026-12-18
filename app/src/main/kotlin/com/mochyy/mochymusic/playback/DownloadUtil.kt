@@ -5,9 +5,13 @@ package com.mochyy.mochymusic.playback
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
+import coil3.request.allowHardware
+import coil3.toBitmap
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import androidx.media3.database.DatabaseProvider
@@ -25,7 +29,13 @@ import com.mochyy.mochymusic.constants.AudioQuality
 import com.mochyy.mochymusic.constants.DownloadQuality
 import com.mochyy.mochymusic.constants.DownloadQualityKey
 import com.mochyy.mochymusic.constants.IpVersionKey
+import com.mochyy.mochymusic.constants.KeepCanvasesKey
 import com.mochyy.mochymusic.constants.OfflineModeKey
+import com.mochyy.mochymusic.importer.LocalArtwork
+import com.mochyy.mochymusic.ui.player.findCanvas
+import com.mochyy.mochymusic.ui.player.normalizeCanvasArtistName
+import com.mochyy.mochymusic.ui.player.normalizeCanvasSongTitle
+import com.mochyy.mochymusic.ui.player.prefetchCanvasVideo
 import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.modules.SourceModules
 import com.mochyy.mochymusic.utils.dataStore
@@ -72,7 +82,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
+import java.io.ByteArrayOutputStream
 import java.time.LocalDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -292,7 +304,7 @@ constructor(
                                     failedProviders.remove(download.request.id)
                                     failureReasons.remove(download.request.id)
                                     downloadItags.remove(download.request.id)
-                                    saveLyrics(download.request.id)
+                                    saveExtras(download.request.id)
                                 }
                                 Download.STATE_FAILED -> {
                                     database.updateDownloadedInfo(download.request.id, false, null)
@@ -358,6 +370,8 @@ constructor(
 
         scope.launch { followBatches() }
         scope.launch { followAutoDownloads(context) }
+        // older downloads finished before their cover, lyrics and animated cover were saved: catch them up in the background
+        scope.launch { backfillExtras() }
 
         // offline mode holds downloads where they are rather than failing them and they carry on when it's turned off, only then since resuming whenever offline reads off would undo downloads paused for another reason
         scope.launch {
@@ -472,17 +486,97 @@ constructor(
     /** One lyrics lookup at a time: an album finishing downloading would otherwise ask every provider at once per song. */
     private val lyricsLock = Mutex()
 
-    // a downloaded song's lyrics saved with it so they're there offline, a song that already has lyrics keeps them and one no source had is asked again only after a week
+    // a downloaded song's extras saved with it so they're there offline: lyrics, cover and animated cover
+    private suspend fun saveExtras(songId: String): Boolean {
+        if (!hasInternet()) return false
+        val song = runCatching { database.song(songId).first() }.getOrNull() ?: return false
+        runCatching { saveLyrics(songId) }
+        runCatching { saveCover(song) }
+        runCatching { saveCanvas(song) }
+        markExtrasDone(songId)
+        return true
+    }
+
+    private fun hasInternet(): Boolean {
+        if (OfflineMode.isOn) return false
+        return runCatching {
+            val caps = connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork) ?: return false
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        }.getOrDefault(false)
+    }
+
+    private val extrasPrefs by lazy { appContext.getSharedPreferences("download_extras", Context.MODE_PRIVATE) }
+
+    private fun extrasDone(): Set<String> = extrasPrefs.getStringSet("done", emptySet()).orEmpty()
+
+    private fun markExtrasDone(songId: String) {
+        val done = extrasDone() + songId
+        extrasPrefs.edit().putStringSet("done", done).apply()
+    }
+
+    // catches up songs downloaded before this version saved their extras, a few at a time so startup stays light
+    private suspend fun backfillExtras() {
+        if (!hasInternet()) return
+        val done = extrasDone()
+        val completed = downloads.value.values.filter { it.state == Download.STATE_COMPLETED }.map { it.request.id }
+        var count = 0
+        for (id in completed) {
+            if (id in done || count >= 10) continue
+            if (!saveExtras(id)) break
+            count++
+        }
+    }
+
+    // a downloaded song's lyrics saved with it so they're there offline; an old miss is asked again now that it is downloaded
     private suspend fun saveLyrics(songId: String) {
         if (OfflineMode.isOn) return
         lyricsLock.withLock {
             val stored = database.lyrics(songId).first()
-            if (stored?.stillStands() == true) return
+            if (stored != null && stored.lyrics != LyricsEntity.LYRICS_NOT_FOUND && stored.stillStands()) return
             val song = database.song(songId).first() ?: return
             val found = runCatching { lyricsHelper.getLyrics(song.toMediaMetadata()) }.getOrNull() ?: return
             if (!LyricsHelper.shouldCache(found)) return
             database.query { upsert(LyricsEntity.fromLookup(songId, found.lyrics, found.provider)) }
         }
+    }
+
+    // a downloaded song's cover saved as a local file, so every screen shows it offline at any size
+    private suspend fun saveCover(song: com.mochyy.mochymusic.db.entities.Song) {
+        val source = song.song.thumbnailUrl?.takeIf { it.isNotBlank() } ?: return
+        if (source.startsWith("file://")) return
+        val bytes = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching {
+                val request = ImageRequest.Builder(appContext)
+                    .data(source)
+                    .size(1200, 1200)
+                    .allowHardware(false)
+                    .build()
+                val result = SingletonImageLoader.get(appContext).execute(request) as? SuccessResult ?: return@runCatching null
+                val bitmap = result.image.toBitmap()
+                val out = ByteArrayOutputStream()
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
+                out.toByteArray()
+            }.getOrNull()
+        } ?: return
+        val saved = LocalArtwork.save(appContext, bytes) ?: return
+        database.query { update(song.song.copy(thumbnailUrl = saved)) }
+    }
+
+    // a downloaded song's animated cover looked up and its video kept in the player's canvas cache
+    private suspend fun saveCanvas(song: com.mochyy.mochymusic.db.entities.Song) {
+        if (OfflineMode.isOn) return
+        val keep = appContext.dataStore.data.first()[KeepCanvasesKey] ?: true
+        if (!keep) return
+        val title = normalizeCanvasSongTitle(song.song.title)
+        val artist = normalizeCanvasArtistName(song.artists.firstOrNull()?.name.orEmpty())
+        if (title.length < 2 || artist.length < 2) return
+        val found = runCatching {
+            withTimeoutOrNull(20_000L) {
+                findCanvas(appContext, title, artist, durationSec = song.song.duration.takeIf { it > 0 })
+            }
+        }.getOrNull() ?: return
+        prefetchCanvasVideo(appContext, found)
     }
 
     // the downloaded file's real size into the song's format record, playback checks the download holds the whoel song against that size and a flac is several times the size youtube's stream was recorded at

@@ -45,6 +45,19 @@ internal object RoomLyrics {
         found.lyrics.takeUnless { it == LyricsEntity.LYRICS_NOT_FOUND }
     }
 
+    /** Keeps lyrics a guest sent with its suggested song under the room's id, so the host can show them offline. */
+    fun storeUploaded(context: Context, id: String, text: String) {
+        if (text.isBlank() || text == LyricsEntity.LYRICS_NOT_FOUND) return
+        val entry = runCatching { entry(context) }.getOrNull() ?: return
+        runCatching {
+            runBlocking(Dispatchers.IO) {
+                entry.database().query {
+                    upsert(LyricsEntity.fromLookup(id, text, "Listener's phone"))
+                }
+            }
+        }
+    }
+
     /** A guest takes the playing song's lyrics from the host phone and keeps them like its own; true when it has them. */
     suspend fun takeFromHost(context: Context, mediaId: String): Boolean {
         val url = RoomSongs.lyricsUrl(mediaId) ?: return false

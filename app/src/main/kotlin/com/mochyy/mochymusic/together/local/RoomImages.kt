@@ -52,7 +52,11 @@ internal object RoomImages {
                 cachedBytes(context, source, size) ?: downloadBytes(source, size)
             } else {
                 val uri = Uri.parse(source)
-                val stream = if (uri.scheme == null) java.io.File(source).inputStream() else context.contentResolver.openInputStream(uri)
+                val stream = when (uri.scheme) {
+                    null -> java.io.File(source).inputStream()
+                    "file" -> java.io.File(uri.path ?: return@runCatching null).inputStream()
+                    else -> context.contentResolver.openInputStream(uri)
+                }
                 val bitmap = stream?.use { BitmapFactory.decodeStream(it) }
                 bitmap?.let { jpegOf(it, size) }
             }

@@ -124,6 +124,25 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
                 return
             }
             val code = room.code
+            // a guest sends the cover of its suggested song here, so both phones can show it offline
+            if (method == "POST" && path.startsWith("/l2g/art/$code/")) {
+                val id = path.removePrefix("/l2g/art/$code/").substringBefore('?').substringBefore('/')
+                val length = headers["content-length"]?.toIntOrNull() ?: -1
+                if (!RoomSongs.validRoomId(id) || length !in 1..MaxArtBytes) {
+                    respond(output, "413 Payload Too Large", null, null)
+                    return
+                }
+                val body = ByteArray(length)
+                var read = 0
+                while (read < length) {
+                    val n = input.read(body, read, length - read)
+                    if (n < 0) return
+                    read += n
+                }
+                RoomSongs.putArtData(id, body)
+                respond(output, "204 No Content", null, null)
+                return
+            }
             // the room's album cover, taken from this phone's own image cache
             if (method == "GET" && path.startsWith("/l2g/art/$code/")) {
                 val id = path.removePrefix("/l2g/art/$code/").substringBefore('?').substringBefore('/')
@@ -159,11 +178,35 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
                 respond(output, "204 No Content", null, null)
                 return
             }
+            // a guest sends its suggested song's lyrics here, so both phones can show them offline
+            if (method == "POST" && path.startsWith("/l2g/lyrics/$code/")) {
+                val id = path.removePrefix("/l2g/lyrics/$code/").substringBefore('?').substringBefore('/')
+                val length = headers["content-length"]?.toIntOrNull() ?: -1
+                if (!RoomSongs.validRoomId(id) || length !in 1..MaxLyricsBytes) {
+                    respond(output, "413 Payload Too Large", null, null)
+                    return
+                }
+                val body = ByteArray(length)
+                var read = 0
+                while (read < length) {
+                    val n = input.read(body, read, length - read)
+                    if (n < 0) return
+                    read += n
+                }
+                val text = String(body, Charsets.UTF_8)
+                if (text.isNotBlank()) {
+                    RoomSongs.putSuggestedLyrics(id, text)
+                    RoomLyrics.storeUploaded(context, id, text)
+                }
+                respond(output, "204 No Content", null, null)
+                return
+            }
             // the playing song's lyrics, as this phone has them
             if (method == "GET" && path.startsWith("/l2g/lyrics/$code/")) {
                 val id = path.removePrefix("/l2g/lyrics/$code/").substringBefore('?').substringBefore('/')
                 val actual = RoomSongs.actualMediaId(id) ?: id
-                val bytes = RoomLyrics.hostLyrics(context, actual)?.toByteArray(Charsets.UTF_8)
+                val text = RoomSongs.suggestedLyrics(id) ?: RoomLyrics.hostLyrics(context, actual)
+                val bytes = text?.toByteArray(Charsets.UTF_8)
                 if (bytes != null) respond(output, "200 OK", "text/plain; charset=utf-8", bytes) else respond(output, "404 Not Found", null, null)
                 return
             }
@@ -227,6 +270,8 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
     private companion object {
         const val MaxGuests = 32
         const val MaxAvatarBytes = 512 * 1024
+        const val MaxArtBytes = 4 * 1024 * 1024
+        const val MaxLyricsBytes = 1024 * 1024
         const val MaxSongBytes = 512L * 1024 * 1024
         const val SongUploadTimeoutMs = 120_000
         const val HandshakeTimeoutMs = 5_000

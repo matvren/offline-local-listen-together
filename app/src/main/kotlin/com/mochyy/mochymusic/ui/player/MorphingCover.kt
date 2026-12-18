@@ -507,6 +507,7 @@ fun MorphingCover(
     isDismissedProvider: () -> Boolean = { false },
 ) {
     val playerConnection = LocalPlayerConnection.current
+    val canPause = com.mochyy.mochymusic.ui.screens.together.rememberRoomCanPause()
     val density = LocalDensity.current
     val statusBarTop = WindowInsets.stableStatusBars.asPaddingValues().calculateTopPadding()
 
@@ -1404,9 +1405,12 @@ fun MorphingCover(
                 val miniHaptics = LocalMochyHaptics.current
                 MiniPlayerButton(
                     progressProvider = progressProvider,
+                    enabled = canPause,
                     onClick = {
-                        miniHaptics.play(if (isPlaying && playbackState != Player.STATE_ENDED) HapticCue.PAUSE else HapticCue.PLAY)
-                        playerConnection?.togglePlayPause()
+                        if (canPause) {
+                            miniHaptics.play(if (isPlaying && playbackState != Player.STATE_ENDED) HapticCue.PAUSE else HapticCue.PLAY)
+                            playerConnection?.togglePlayPause()
+                        }
                     },
                 ) {
                     val tint = MaterialTheme.colorScheme.onSurface
@@ -1520,6 +1524,7 @@ private val MiniIconSwap = (fadeIn(tween(160)) + scaleIn(tween(220, easing = Fas
 private fun MiniPlayerButton(
     progressProvider: () -> Float,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     icon: @Composable () -> Unit,
 ) {
     val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
@@ -1528,11 +1533,12 @@ private fun MiniPlayerButton(
     Box(
         modifier = Modifier
             .fillMaxSize()
+            .graphicsLayer { alpha = if (enabled) 1f else 0.36f }
             .pressBounce(interactionSource)
             .clickable(
                 interactionSource = interactionSource,
                 indication = MiniButtonHighlight,
-                enabled = tappable,
+                enabled = tappable && enabled,
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,

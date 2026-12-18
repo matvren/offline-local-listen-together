@@ -84,6 +84,35 @@ internal suspend fun forgetKeptCanvases(context: Context) = kotlinx.coroutines.w
     runCatching { CanvasVideoCache.clear(context.applicationContext) }
 }
 
+/** Saves one song's animated cover video into the same cache the player reads, so it plays offline too. */
+internal suspend fun prefetchCanvasVideo(context: Context, artwork: com.mochyy.mochymusic.module.catalog.CanvasArtwork?) {
+    val url = artwork?.preferredAnimationUrl?.takeIf { it.isNotBlank() } ?: return
+    val app = context.applicationContext
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val cache = CanvasVideoCache.get(app)
+        val upstream = DefaultDataSource.Factory(app, OkHttpDataSource.Factory(CanvasHttpClient))
+        val source = CacheDataSource.Factory()
+            .setCache(cache)
+            .setUpstreamDataSourceFactory(upstream)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+            .createDataSource()
+        try {
+            source.open(
+                androidx.media3.datasource.DataSpec.Builder()
+                    .setUri(android.net.Uri.parse(url))
+                    .build(),
+            )
+            val buffer = ByteArray(64 * 1024)
+            while (source.read(buffer, 0, buffer.size) != C.RESULT_END_OF_INPUT) {
+                // reading the stream fills the cache
+            }
+        } catch (_: Exception) {
+        } finally {
+            runCatching { source.close() }
+        }
+    }
+}
+
 // how much room the kept covers and their videos take, for storage
 internal suspend fun keptCanvasBytes(context: Context): Long = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     val videos = java.io.File(context.applicationContext.cacheDir, CanvasVideoFolder).walkTopDown().filter { it.isFile }.sumOf { it.length() }

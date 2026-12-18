@@ -438,9 +438,9 @@ private fun runControl(
 ) {
     if (context.lockScreen && kind !in SafeLockScreenButtons) return
     when (kind) {
-        ButtonKind.PlayPause -> connection?.togglePlayPause()
-        ButtonKind.Play -> connection?.player?.play()
-        ButtonKind.Pause -> connection?.player?.pause()
+        ButtonKind.PlayPause -> if (connection?.service?.roomAllowPause?.value != false) connection?.togglePlayPause()
+        ButtonKind.Play -> if (connection?.service?.roomAllowPause?.value != false) connection?.player?.play()
+        ButtonKind.Pause -> if (connection?.service?.roomAllowPause?.value != false) connection?.player?.pause()
         ButtonKind.Previous -> connection?.seekToPrevious()
         ButtonKind.Next -> connection?.seekToNext()
         ButtonKind.Like -> connection?.toggleLike()

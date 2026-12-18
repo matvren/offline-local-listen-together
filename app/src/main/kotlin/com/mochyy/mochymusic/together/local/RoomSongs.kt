@@ -48,6 +48,8 @@ object RoomSongs {
     private val expected = ConcurrentHashMap.newKeySet<String>()
     // host side: downloaded songs guests sent with a suggestion, so the host can play them offline
     private val suggestedFiles = ConcurrentHashMap<String, File>()
+    // host side: lyrics guests sent with a suggested song, so both phones can show them offline
+    private val suggestedLyrics = ConcurrentHashMap<String, String>()
 
     /** The room's id for a song: a YouTube id as it is, anything else (an imported file) hashed to the same shape. */
     fun roomIdFor(mediaId: String): String = if (YouTubeId.matches(mediaId)) mediaId else {
@@ -63,11 +65,24 @@ object RoomSongs {
 
     fun suggestedFile(id: String): File? = suggestedFiles[id]?.takeIf { it.isFile }
 
+    fun putSuggestedLyrics(id: String, text: String) {
+        suggestedLyrics[id] = text
+    }
+
+    fun suggestedLyrics(id: String): String? = suggestedLyrics[id]
+
     /** Sends a guest's downloaded song to the host before the suggestion, so the host can play it without internet. */
-    fun uploadSuggestedSong(code: String, id: String, length: Long, open: () -> InputStream): Boolean {
+    fun uploadSuggestedSong(code: String, id: String, length: Long, localDir: File? = null, open: () -> InputStream): Boolean {
         val host = guestBase ?: return false
         if (length <= 0L) return false
-        return runCatching {
+        var temp: File? = null
+        var localOut: java.io.OutputStream? = null
+        val ok = runCatching {
+            if (localDir != null) {
+                runCatching { localDir.mkdirs() }
+                temp = File.createTempFile("song-", ".part", localDir)
+                localOut = temp!!.outputStream().buffered(64 * 1024)
+            }
             open().use { input ->
                 LanHttpClient.executeStream(
                     method = "POST",
@@ -83,9 +98,55 @@ object RoomSongs {
                         val n = input.read(buffer)
                         if (n < 0) break
                         out.write(buffer, 0, n)
+                        localOut?.write(buffer, 0, n)
                     }
                 }.use { it.isSuccessful }
             }
+        }.getOrElse { false }
+        runCatching { localOut?.close() }
+        val written = temp
+        if (ok && written != null && localDir != null) {
+            val file = File(localDir, id)
+            if (!written.renameTo(file)) {
+                runCatching { written.copyTo(file, overwrite = true) }
+                runCatching { written.delete() }
+            }
+            if (file.isFile && file.length() > 0L) putSuggestedFile(id, file)
+        } else {
+            runCatching { written?.delete() }
+        }
+        return ok
+    }
+
+    fun uploadSuggestedArt(code: String, id: String, bytes: ByteArray): Boolean {
+        val host = guestBase ?: return false
+        if (bytes.isEmpty()) return false
+        return runCatching {
+            LanHttpClient.execute(
+                "POST",
+                "$host/l2g/art/$code/$id",
+                headers = mapOf("Content-Type" to "image/jpeg"),
+                body = bytes,
+                connectTimeoutMs = 3_000,
+                readTimeoutMs = 8_000,
+                allowLoopback = true,
+            ).use { it.isSuccessful }
+        }.getOrDefault(false)
+    }
+
+    fun uploadSuggestedLyrics(code: String, id: String, text: String): Boolean {
+        val host = guestBase ?: return false
+        if (text.isBlank()) return false
+        return runCatching {
+            LanHttpClient.execute(
+                "POST",
+                "$host/l2g/lyrics/$code/$id",
+                headers = mapOf("Content-Type" to "text/plain; charset=utf-8"),
+                body = text.toByteArray(Charsets.UTF_8),
+                connectTimeoutMs = 3_000,
+                readTimeoutMs = 8_000,
+                allowLoopback = true,
+            ).use { it.isSuccessful }
         }.getOrDefault(false)
     }
 
@@ -248,6 +309,7 @@ object RoomSongs {
         shared.clear()
         // sent songs stay in the cache folder so a queued one can still play after the room closes
         suggestedFiles.clear()
+        suggestedLyrics.clear()
         artUrls.clear()
         artBytes.clear()
         avatarUrls.clear()
