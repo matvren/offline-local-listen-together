@@ -246,7 +246,7 @@ object RoomSongs {
 
     fun clear() {
         shared.clear()
-        suggestedFiles.values.forEach { file -> runCatching { file.delete() } }
+        // sent songs stay in the cache folder so a queued one can still play after the room closes
         suggestedFiles.clear()
         artUrls.clear()
         artBytes.clear()
