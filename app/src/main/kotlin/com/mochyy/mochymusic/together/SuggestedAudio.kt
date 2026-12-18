@@ -9,8 +9,8 @@ import com.mochyy.mochymusic.playback.DownloadUtil
 import java.io.File
 import java.io.IOException
 import java.io.InputStream
+import java.io.SequenceInputStream
 import java.util.Collections
-import java.util.SequenceInputStream
 
 internal class SavedAudio(val length: Long, val open: () -> InputStream, val cleanup: (() -> Unit)? = null)
 

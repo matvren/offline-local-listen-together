@@ -165,7 +165,7 @@
     <string name="together_reconnecting">Reconnecting…</string>
     <string name="together_suggest">Suggest to room</string>
     <string name="together_suggested">Suggested to the room</string>
-    <string name="together_suggest_failed">Couldn't send that song to the room</string>
+    <string name="together_suggest_failed">Could not send that song to the room</string>
     <string name="together_not_member">Rooms on Mochy\'s server are for members of Mochy\'s Discord server.</string>
     <string name="together_official_only_short">Official Mochy only</string>
     <string name="together_unofficial_app">Mochy\'s official server only allows official Mochy builds.</string>
