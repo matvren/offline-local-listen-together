@@ -154,6 +154,12 @@
     <string name="together_view_profile">View profile</string>
     <string name="together_host_transferred">%1$s is now the host</string>
     <string name="together_host_role">Host</string>
+    <string name="together_host_options">Host options</string>
+    <string name="together_allow_pause">Listeners can pause music</string>
+    <string name="together_allow_queue">Listeners can queue music</string>
+    <string name="together_allow_queue_hint">Only songs they downloaded</string>
+    <string name="together_queue_off">The host turned off queueing.</string>
+    <string name="together_pause_off">The host turned off pausing.</string>
     <string name="together_nothing">Nothing playing yet</string>
     <string name="together_nothing_sub">The host picks the first song</string>
     <string name="together_reconnecting">Reconnecting…</string>

@@ -4,6 +4,7 @@ package com.mochyy.mochymusic.together
 
 import android.content.Context
 import android.os.SystemClock
+import com.mochyy.mochymusic.constants.ProfilePicUriKey
 import com.mochyy.mochymusic.constants.UsernameKey
 import com.mochyy.mochymusic.eq.audio.SeatSound
 import com.mochyy.mochymusic.eq.stage.StageObject
@@ -39,6 +40,7 @@ import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -200,9 +202,6 @@ class Together @Inject constructor(
             }
         } ?: return RoomProblem.Refused("no_such_room")
         com.mochyy.mochymusic.together.local.RoomSongs.joined(found.first, found.second, code)
-        (socials.account.value as? SocialAccount.SignedIn)?.me?.avatar?.let { avatar ->
-            com.mochyy.mochymusic.together.local.RoomSongs.uploadOwnAvatar(context, avatar)
-        }
         localTarget = found
         enter("local", false, code, "", null, null, 2, false, local = true)
         return null
@@ -300,6 +299,20 @@ class Together @Inject constructor(
         userToggled3d = true
         _room.value = _room.value?.copy(use3d = on)
         updateSeatSound()
+    }
+
+    fun setAllowPause(on: Boolean) = setHostOption("allowPause", on)
+
+    fun setAllowQueue(on: Boolean) = setHostOption("allowQueue", on)
+
+    private fun setHostOption(key: String, on: Boolean) {
+        val current = _room.value ?: return
+        if (!current.isHost) return
+        _room.value = if (key == "allowPause") current.copy(allowPause = on) else current.copy(allowQueue = on)
+        if (current.local) send(buildJsonObject {
+            put("t", "settings")
+            put(key, on)
+        })
     }
 
     // moves one of audiolab's 3d sound sources (vocal, center, left, right, ambience, sub) inside the live room
@@ -438,13 +451,18 @@ class Together @Inject constructor(
         val name = (if (current.local) me?.name else null)?.takeIf { it.isNotBlank() }
             ?: context.dataStore.data.first()[UsernameKey]?.takeIf { it.isNotBlank() }
             ?: android.os.Build.MODEL
+        val avatar = if (current.local) {
+            val source = ownAvatarSource()
+            val room = com.mochyy.mochymusic.together.local.RoomSongs
+            if (current.isHost) room.prepareHostAvatar(context, source) else room.prepareGuestAvatar(context, source)
+        } else null
         send(buildJsonObject {
             put("t", "hello")
             put("v", TogetherServers.ProtocolVersion)
             put("name", name.take(32))
             if (current.local) {
                 me?.handle?.let { put("handle", it) }
-                me?.avatar?.let { put("avatar", it) }
+                avatar?.let { put("avatar", it) }
             }
             password?.let { put("password", it) }
             hostKey?.let { put("hostKey", it) }
@@ -466,6 +484,8 @@ class Together @Inject constructor(
                 _room.value = current.copy(
                     size = snapshot.size,
                     roomBased = snapshot.roomBased,
+                    allowPause = snapshot.allowPause,
+                    allowQueue = snapshot.allowQueue,
                     members = localizeMembers(snapshot.members, current.local),
                     seats = snapshot.seats,
                     state = welcomeState,
@@ -513,12 +533,15 @@ class Together @Inject constructor(
                 _room.value = current.copy(
                     size = message["size"]?.jsonPrimitive?.intOrNull ?: current.size,
                     roomBased = nextRoomBased,
+                    allowPause = message["allowPause"]?.jsonPrimitive?.booleanOrNull ?: current.allowPause,
+                    allowQueue = message["allowQueue"]?.jsonPrimitive?.booleanOrNull ?: current.allowQueue,
                     members = decoded,
                     seats = decodeSeats(message["seats"]),
                     isHost = nextIsHost,
                     use3d = nextUse3d,
                 )
                 playback.syncRole(nextIsHost)
+                playback.onPermissionsChanged()
                 updateSeatSound()
             }
             "state" -> {
@@ -657,6 +680,14 @@ class Together @Inject constructor(
         savedStage = null
         audioLab.updateStage { original }
         prefs.edit().remove(StageBeforeRoomKey).apply()
+    }
+
+    // the profile picture this phone shows everywhere, which may be a local file instead of a web link
+    private suspend fun ownAvatarSource(): String? {
+        val prefs = context.dataStore.data.first()
+        val photo = prefs[ProfilePicUriKey]?.trim()?.takeIf { it.isNotEmpty() }
+        val avatar = (socials.account.value as? SocialAccount.SignedIn)?.me?.avatar?.trim()?.takeIf { it.isNotEmpty() }
+        return photo ?: avatar
     }
 
     // in an offline room, covers and avatars come from the host phone, not the internet

@@ -60,6 +60,8 @@ internal data class RoomSnapshot(
     val code: String,
     val size: Int,
     val roomBased: Boolean,
+    val allowPause: Boolean = true,
+    val allowQueue: Boolean = true,
     val official: Boolean = false,
     val members: List<RoomMember> = emptyList(),
     val seats: List<String?> = emptyList(),
@@ -83,6 +85,9 @@ data class RoomUi(
     val memberId: String? = null,
     val isHost: Boolean = false,
     val connected: Boolean = false,
+    // host options for listeners: pause their own playback and suggest songs they downloaded
+    val allowPause: Boolean = true,
+    val allowQueue: Boolean = true,
     // defaults to audiolab 3d sims whenever room-based is enabled; off means plain stereo with zero panning
     val use3d: Boolean = roomBased,
 ) {

@@ -48,6 +48,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
     private var loadingTrackId: String? = null
     private var loadingStartedAt = 0L
     private var pendingWelcome: RoomPlayState? = null
+    private val pendingSuggestions = mutableListOf<RoomSuggestion>()
     private var latency = OutputLatency()
     // a guest who pressed pause stays paused until the host changes the song or plays again
     private var guestPaused = false
@@ -106,7 +107,14 @@ internal class TogetherPlayback(private val together: Together, private val scop
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 if (!isHost) {
-                    if (!isQuiet()) guestPaused = !playWhenReady
+                    if (isQuiet()) return
+                    if (!playWhenReady && together.room.value?.allowPause == false) {
+                        guestPaused = false
+                        quiet()
+                        connection?.player?.play()
+                        return
+                    }
+                    guestPaused = !playWhenReady
                     return
                 }
                 if (isQuiet()) return
@@ -160,6 +168,12 @@ internal class TogetherPlayback(private val together: Together, private val scop
                 if (isHost && player().isPlaying && state?.waiting == false) sendState()
             }
         }
+        if (isHost && pendingSuggestions.isNotEmpty()) {
+            val toTake = pendingSuggestions.toList()
+            pendingSuggestions.clear()
+            takeSuggestions(toTake)
+        }
+
         driftJob?.cancel()
         driftJob = scope.launch {
             while (isActive) {
@@ -213,6 +227,15 @@ internal class TogetherPlayback(private val together: Together, private val scop
         val conn = connection ?: return
         conn.service.roomGuestMode.value = !host
         if (host) conn.service.roomSpeedNudge.value = 1f
+    }
+
+    // the host turned pause off: a listener who was paused here rejoins the room's playback
+    fun onPermissionsChanged() {
+        if (isHost) return
+        if (together.room.value?.allowPause == false && guestPaused) {
+            guestPaused = false
+            followRoom()
+        }
     }
 
     // joining a room that's already playing: load its song where it is now and go
@@ -385,9 +408,16 @@ internal class TogetherPlayback(private val together: Together, private val scop
 
     // the host puts guests' suggestions after the current song, then clears them from the room's list
     fun takeSuggestions(items: List<RoomSuggestion>) {
-        val conn = connection ?: return
+        val conn = connection
+        if (conn == null) {
+            items.forEach { item ->
+                if (pendingSuggestions.none { it.id == item.id }) pendingSuggestions += item
+            }
+            attach()
+            return
+        }
         for (item in items.asReversed()) {
-            mediaItemOf(item.track)?.let { conn.playNext(listOf(it)) }
+            mediaItemOf(item.track, suggestedBy = item.byName)?.let { conn.playNext(listOf(it)) }
             together.send(buildJsonObject {
                 put("t", "unsuggest")
                 put("id", item.id)
@@ -586,7 +616,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
 
     private fun isQuiet() = SystemClock.elapsedRealtime() < quietUntil
 
-    private fun mediaItemOf(track: SharedTrack): MediaItem? {
+    private fun mediaItemOf(track: SharedTrack, suggestedBy: String? = null): MediaItem? {
         val id = track.yt ?: return null
         if (together.room.value?.local == true && !isHost) RoomSongs.expect(id)
         return MediaMetadata(
@@ -595,6 +625,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
             artists = track.artists.map { MediaMetadata.Artist(id = null, name = it) },
             duration = ((track.durationMs ?: 0) / 1000).toInt().takeIf { it > 0 } ?: -1,
             thumbnailUrl = track.thumb,
+            suggestedBy = suggestedBy?.takeIf { it.isNotBlank() },
         ).toMediaItem()
     }
 

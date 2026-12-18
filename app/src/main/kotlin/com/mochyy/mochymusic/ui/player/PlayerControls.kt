@@ -50,6 +50,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import com.mochyy.mochymusic.LocalPlayerConnection
+import androidx.compose.ui.platform.LocalContext
+import com.mochyy.mochymusic.di.SocialsEntryPoint
+import com.mochyy.mochymusic.together.Together
+import dagger.hilt.android.EntryPointAccessors
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.PlayerHorizontalPadding
 import com.mochyy.mochymusic.extensions.togglePlayPause
@@ -119,6 +123,10 @@ fun PlayerTransportRow(
     val playerConnection = LocalPlayerConnection.current ?: return
     val transportState by playerConnection.uiState.transportState.collectAsState()
 
+    val together = remember { EntryPointAccessors.fromApplication(LocalContext.current.applicationContext, SocialsEntryPoint::class.java).together() }
+    val room by together.room.collectAsState()
+    val canPause = room?.let { if (it.isHost) true else it.allowPause } ?: true
+
     val holdSpeed = remember(playerConnection) { HoldSpeed(playerConnection.player) }
     // A hold that outlives the row (the player closed under the finger) still lets go.
     androidx.compose.runtime.DisposableEffect(holdSpeed) { onDispose { holdSpeed.end() } }
@@ -145,6 +153,7 @@ fun PlayerTransportRow(
             isPlaying = transportState.isPlaying,
             canSkipPrevious = transportState.canSkipPrevious,
             canSkipNext = transportState.canSkipNext,
+            canPlayPause = canPause,
             onPrevious = playerConnection::seekToPrevious,
             onPlayPause = {
                 if (transportState.playbackState == Player.STATE_ENDED) {
@@ -207,6 +216,7 @@ fun PlayerTransportRow(
                         playerConnection.togglePlayPause()
                     }
                 },
+                enabled = canPause,
                 tint = Color.White,
                 iconSize = iconSize,
                 flagshipGlyph = flagshipGlyph,

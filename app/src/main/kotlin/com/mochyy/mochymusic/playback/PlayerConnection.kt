@@ -393,6 +393,7 @@ class PlayerConnection(
             duration = window.durationMs,
             isAutoplay = mediaItem.isAutoplay,
             isManual = mediaItem.isManualQueued,
+            addedBy = mediaItem.metadata?.suggestedBy,
         )
     }
 

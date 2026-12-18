@@ -723,6 +723,16 @@ private fun QueueSongRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (!item.addedBy.isNullOrBlank()) {
+                Text(
+                    text = "Added by ${item.addedBy}",
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = Color.White.copy(alpha = 0.45f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (handle != null) {
             Spacer(modifier = Modifier.width(4.dp))

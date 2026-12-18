@@ -821,6 +821,10 @@ private fun ActiveRoomSheetContent(
                         Spacer(Modifier.height(16.dp))
                         RoomNowPlayingCard(room, cardBg)
                         RoomListenerCount(room)
+                        if (room.isHost && room.local) {
+                            RoomHostOptions(room, together, tileBg)
+                            Spacer(Modifier.height(12.dp))
+                        }
                         Spacer(Modifier.height(10.dp))
                         RoomCodeBlock(room.code, onCopyCode)
                         Spacer(Modifier.height(18.dp))
@@ -850,6 +854,10 @@ private fun ActiveRoomSheetContent(
                 Spacer(Modifier.height(18.dp))
                 RoomNowPlayingCard(room, cardBg)
                 RoomListenerCount(room)
+                if (room.isHost && room.local) {
+                    RoomHostOptions(room, together, tileBg)
+                    Spacer(Modifier.height(6.dp))
+                }
                 RoomStageBlock(
                     room = room,
                     together = together,
@@ -922,6 +930,59 @@ private fun RoomNowPlayingCard(room: RoomUi, cardBg: Color) {
             val sub = track?.artists?.joinToString(", ")?.takeIf { it.isNotBlank() }
             if (sub != null) SocialText(sub, 13.sp, color = Color(0xFFCFCFD4), weight = FontWeight.Medium)
         }
+    }
+}
+
+@Composable
+private fun RoomHostOptions(room: RoomUi, together: Together, tileBg: Color) {
+    Column(Modifier.fillMaxWidth()) {
+        SocialText(stringResource(R.string.together_host_options), 12.sp, color = Color(0xFFB4B4BA))
+        Spacer(Modifier.height(8.dp))
+        HostOptionRow(
+            icon = R.drawable.pause,
+            title = stringResource(R.string.together_allow_pause),
+            hint = null,
+            checked = room.allowPause,
+            onChange = together::setAllowPause,
+            bg = tileBg,
+        )
+        Spacer(Modifier.height(8.dp))
+        HostOptionRow(
+            icon = R.drawable.queue_music,
+            title = stringResource(R.string.together_allow_queue),
+            hint = stringResource(R.string.together_allow_queue_hint),
+            checked = room.allowQueue,
+            onChange = together::setAllowQueue,
+            bg = tileBg,
+        )
+    }
+}
+
+@Composable
+private fun HostOptionRow(
+    icon: Int,
+    title: String,
+    hint: String?,
+    checked: Boolean,
+    onChange: (Boolean) -> Unit,
+    bg: Color,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .clickable { onChange(!checked) }
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        Column(Modifier.weight(1f)) {
+            SocialText(title, 14.sp)
+            if (hint != null) SocialText(hint, 11.sp, color = Color(0xFFB4B4BA), weight = FontWeight.Medium)
+        }
+        AppSwitch(checked = checked, onCheckedChange = onChange)
     }
 }
 

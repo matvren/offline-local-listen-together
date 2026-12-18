@@ -40,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -132,6 +133,7 @@ fun PlayerTransportButtons(
     isPlaying: Boolean,
     canSkipPrevious: Boolean,
     canSkipNext: Boolean,
+    canPlayPause: Boolean = true,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -149,6 +151,7 @@ fun PlayerTransportButtons(
                 isPlaying = isPlaying,
                 canSkipPrevious = canSkipPrevious,
                 canSkipNext = canSkipNext,
+                canPlayPause = canPlayPause,
                 onPrevious = onPrevious,
                 onPlayPause = onPlayPause,
                 onNext = onNext,
@@ -161,6 +164,7 @@ fun PlayerTransportButtons(
             isPlaying = isPlaying,
             canSkipPrevious = canSkipPrevious,
             canSkipNext = canSkipNext,
+            canPlayPause = canPlayPause,
             onPrevious = onPrevious,
             onPlayPause = onPlayPause,
             onNext = onNext,
@@ -179,6 +183,7 @@ private fun M3Transport(
     isPlaying: Boolean,
     canSkipPrevious: Boolean,
     canSkipNext: Boolean,
+    canPlayPause: Boolean = true,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -223,7 +228,8 @@ private fun M3Transport(
                 .height(56.dp)
                 .clip(RoundedCornerShape(if (tonal) 18.dp else 28.dp))
                 .background(if (tonal) colors.container else colors.accent)
-                .clickable(interactionSource = interaction, indication = RemoteFocus) {
+                .graphicsLayer { alpha = if (canPlayPause) 1f else 0.36f }
+                .clickable(enabled = canPlayPause, interactionSource = interaction, indication = RemoteFocus) {
                     haptics.play(if (isPlaying) HapticCue.PAUSE else HapticCue.PLAY)
                     onPlayPause()
                 },
@@ -295,6 +301,7 @@ private fun LegacyTransport(
     isPlaying: Boolean,
     canSkipPrevious: Boolean,
     canSkipNext: Boolean,
+    canPlayPause: Boolean = true,
     onPrevious: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -319,7 +326,7 @@ private fun LegacyTransport(
         )
         LegacyGlyph(
             icon = if (isPlaying) R.drawable.pause else R.drawable.play,
-            enabled = true,
+            enabled = canPlayPause,
             onClick = {
                 haptics.play(if (isPlaying) HapticCue.PAUSE else HapticCue.PLAY)
                 onPlayPause()

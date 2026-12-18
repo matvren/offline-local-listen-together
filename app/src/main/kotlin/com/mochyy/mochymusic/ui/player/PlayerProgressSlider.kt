@@ -67,6 +67,9 @@ import androidx.compose.ui.unit.dp
 import androidx.media3.common.C
 import androidx.media3.common.Player
 import com.mochyy.mochymusic.LocalPlayerConnection
+import androidx.compose.ui.platform.LocalContext
+import com.mochyy.mochymusic.di.SocialsEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.PlayerHorizontalPadding
 import com.mochyy.mochymusic.ui.component.SeekBarExpandSpring
@@ -95,6 +98,9 @@ fun PlayerProgressSlider(
     horizontalPadding: androidx.compose.ui.unit.Dp = PlayerHorizontalPadding,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
+    val together = remember { EntryPointAccessors.fromApplication(LocalContext.current.applicationContext, SocialsEntryPoint::class.java).together() }
+    val room by together.room.collectAsState()
+    val canSeek = room?.let { it.isHost } ?: true
     val haptics = com.mochyy.mochymusic.ui.component.LocalMochyHaptics.current
     val lastScrubBucket = remember { intArrayOf(Int.MIN_VALUE) }
     val endTimestamp by com.mochyy.mochymusic.utils.rememberEnumPreference(
@@ -243,6 +249,7 @@ fun PlayerProgressSlider(
             .height(28.dp)
     ) {
         Slider(
+            enabled = canSeek,
             state = sliderState,
             interactionSource = trackInteractionSource,
             thumb = { Spacer(modifier = Modifier.size(0.dp)) },
@@ -262,6 +269,7 @@ fun PlayerProgressSlider(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(28.dp)
+                .graphicsLayer { alpha = if (canSeek) 1f else 0.36f }
                 .padding(horizontal = horizontalPadding)
                 .onSizeChanged { fill.widthPx = it.width.toFloat() }
                 .then(onSeekBarPlaced?.let { Modifier.onGloballyPositioned(it) } ?: Modifier)
