@@ -123,7 +123,8 @@ fun PlayerTransportRow(
     val playerConnection = LocalPlayerConnection.current ?: return
     val transportState by playerConnection.uiState.transportState.collectAsState()
 
-    val together = remember { EntryPointAccessors.fromApplication(LocalContext.current.applicationContext, SocialsEntryPoint::class.java).together() }
+    val context = LocalContext.current
+    val together = remember(context) { EntryPointAccessors.fromApplication(context.applicationContext, SocialsEntryPoint::class.java).together() }
     val room by together.room.collectAsState()
     val canPause = room?.let { if (it.isHost) true else it.allowPause } ?: true
 

@@ -98,7 +98,8 @@ fun PlayerProgressSlider(
     horizontalPadding: androidx.compose.ui.unit.Dp = PlayerHorizontalPadding,
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
-    val together = remember { EntryPointAccessors.fromApplication(LocalContext.current.applicationContext, SocialsEntryPoint::class.java).together() }
+    val context = LocalContext.current
+    val together = remember(context) { EntryPointAccessors.fromApplication(context.applicationContext, SocialsEntryPoint::class.java).together() }
     val room by together.room.collectAsState()
     val canSeek = room?.let { it.isHost } ?: true
     val haptics = com.mochyy.mochymusic.ui.component.LocalMochyHaptics.current
