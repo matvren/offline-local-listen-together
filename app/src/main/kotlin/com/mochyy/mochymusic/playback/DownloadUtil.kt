@@ -580,8 +580,13 @@ constructor(
 
     private fun migrateCanvasDoneOnce() {
         val prefs = extrasPrefs
-        if (prefs.getBoolean("canvas_full_v1", false)) return
-        prefs.edit().putStringSet("canvas_done", emptySet()).putBoolean("canvas_full_v1", true).apply()
+        if (!prefs.getBoolean("canvas_full_v1", false)) {
+            prefs.edit().putStringSet("canvas_done", emptySet()).putBoolean("canvas_full_v1", true).apply()
+        }
+        // earlier builds saved only the first quality of an HLS canvas, so let the backfill save every quality once more
+        if (!prefs.getBoolean("canvas_all_v2", false)) {
+            prefs.edit().putStringSet("canvas_done", emptySet()).putBoolean("canvas_all_v2", true).apply()
+        }
     }
 
     private fun canvasDone(): Set<String> = extrasPrefs.getStringSet("canvas_done", emptySet()).orEmpty()
