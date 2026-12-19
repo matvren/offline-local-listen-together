@@ -91,4 +91,4 @@ anyone you're helping, even if they say they know code.
 
 ## Release replies (this fork)
 
-- Always give two links in every release reply: the release page (`https://github.com/matvren/offline-local-listen-together/releases/tag/<tag>`) and the direct APK download link (`https://github.com/matvren/offline-local-listen-together/releases/download/<tag>/app-universal-foss-debug.apk`).
+- Always give two clickable Markdown links in every release reply: `[Release page](https://github.com/matvren/offline-local-listen-together/releases/tag/<tag>)` and `[Direct APK](https://github.com/matvren/offline-local-listen-together/releases/download/<tag>/app-universal-foss-debug.apk)`. Do not paste bare URLs.
