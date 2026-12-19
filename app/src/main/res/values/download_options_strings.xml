@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_download_options">Download options</string>
+    <string name="settings_download_options_desc">Choose what saves with your downloads</string>
+    <string name="download_options_title">Download options</string>
+    <string name="download_option_animated_covers">Animated covers</string>
+    <string name="download_option_artist_photos">Artist photos</string>
+    <string name="download_option_artist_banners">Artist banners</string>
+    <string name="download_option_animated_artist_banners">Animated artist banners</string>
+    <string name="download_option_artist_logos">Artist custom logos</string>
+    <string name="storage_download_extras_title">Downloaded extras</string>
+    <string name="storage_extra_animated_covers">Animated covers</string>
+    <string name="storage_extra_artist_photos">Artist photos</string>
+    <string name="storage_extra_artist_banners">Artist banners</string>
+    <string name="storage_extra_artist_motion">Animated artist banners</string>
+    <string name="storage_extra_artist_logos">Artist custom logos</string>
+    <string name="storage_clear_asset_button">Clear</string>
+    <string name="storage_clear_asset_title">Clear %1$s?</string>
+    <string name="storage_clear_asset_message">Delete saved %1$s? They can download again later.</string>
+    <string name="storage_clear_asset_action">Clear</string>
+</resources>

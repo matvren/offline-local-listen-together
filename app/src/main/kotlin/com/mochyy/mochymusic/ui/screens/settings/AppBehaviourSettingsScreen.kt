@@ -38,6 +38,11 @@ import com.mochyy.mochymusic.constants.AlbumsFromLikedSongsKey
 import com.mochyy.mochymusic.constants.DataSaverKey
 import com.mochyy.mochymusic.constants.DataSaverMobileOnlyKey
 import com.mochyy.mochymusic.constants.DisableAiFilterKey
+import com.mochyy.mochymusic.constants.DownloadAnimatedArtistBannersKey
+import com.mochyy.mochymusic.constants.DownloadAnimatedCoversKey
+import com.mochyy.mochymusic.constants.DownloadArtistBannersKey
+import com.mochyy.mochymusic.constants.DownloadArtistLogosKey
+import com.mochyy.mochymusic.constants.DownloadArtistPhotosKey
 import com.mochyy.mochymusic.constants.HapticStrength
 import com.mochyy.mochymusic.constants.HapticStrengthKey
 import com.mochyy.mochymusic.constants.HapticsEnabledKey
@@ -180,6 +185,13 @@ private fun generalItems(): List<SettingsItem> {
             visible = hapticsEnabled,
             isSubOption = true,
         ),
+        linkItem(
+            key = "Download options",
+            title = stringResource(R.string.settings_download_options),
+            value = stringResource(R.string.settings_download_options_desc),
+            icon = painterResource(R.drawable.download),
+            onClick = { overlay.showDownloadOptionsSheet() },
+        ),
         switchItem(
             key = "Disable App Updates notice",
             title = stringResource(R.string.settings_updates_notice),
@@ -187,6 +199,67 @@ private fun generalItems(): List<SettingsItem> {
             checked = noticeHidden,
             onCheckedChange = setNoticeHidden,
         ),
+    )
+}
+
+// download options: separate switches for the extra media saved with downloaded songs
+@Composable
+private fun PopupSheetState.showDownloadOptionsSheet() {
+    showWithHandle {
+        val navBottom = WindowInsets.stableSystemBars.asPaddingValues().calculateBottomPadding()
+        val (animatedCovers, setAnimatedCovers) = rememberPreference(DownloadAnimatedCoversKey, defaultValue = false)
+        val (artistPhotos, setArtistPhotos) = rememberPreference(DownloadArtistPhotosKey, defaultValue = false)
+        val (artistBanners, setArtistBanners) = rememberPreference(DownloadArtistBannersKey, defaultValue = false)
+        val (artistMotion, setArtistMotion) = rememberPreference(DownloadAnimatedArtistBannersKey, defaultValue = false)
+        val (artistLogos, setArtistLogos) = rememberPreference(DownloadArtistLogosKey, defaultValue = false)
+        Column(
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = sheetHandleRoom(), bottom = 12.dp + navBottom),
+        ) {
+            SheetLabel(stringResource(R.string.download_options_title), Modifier.padding(start = 4.dp, bottom = 4.dp))
+            DownloadOptionRow(
+                title = stringResource(R.string.download_option_animated_covers),
+                checked = animatedCovers,
+                onToggle = { setAnimatedCovers(!animatedCovers) },
+                icon = R.drawable.download,
+            )
+            DownloadOptionRow(
+                title = stringResource(R.string.download_option_artist_photos),
+                checked = artistPhotos,
+                onToggle = { setArtistPhotos(!artistPhotos) },
+                icon = R.drawable.artist,
+            )
+            DownloadOptionRow(
+                title = stringResource(R.string.download_option_artist_banners),
+                checked = artistBanners,
+                onToggle = { setArtistBanners(!artistBanners) },
+                icon = R.drawable.artist,
+            )
+            DownloadOptionRow(
+                title = stringResource(R.string.download_option_animated_artist_banners),
+                checked = artistMotion,
+                onToggle = { setArtistMotion(!artistMotion) },
+                icon = R.drawable.artist,
+            )
+            DownloadOptionRow(
+                title = stringResource(R.string.download_option_artist_logos),
+                checked = artistLogos,
+                onToggle = { setArtistLogos(!artistLogos) },
+                icon = R.drawable.artist,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DownloadOptionRow(title: String, checked: Boolean, onToggle: () -> Unit, icon: Int) {
+    SheetOptionRow(
+        title = title,
+        onClick = onToggle,
+        leading = { androidx.compose.material3.Icon(painterResource(icon), contentDescription = null, tint = Color.White) },
+        trailing = { AppSwitch(checked = checked, onCheckedChange = { onToggle() }) },
     )
 }
 

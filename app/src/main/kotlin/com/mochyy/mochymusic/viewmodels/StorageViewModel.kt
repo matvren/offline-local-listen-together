@@ -67,8 +67,15 @@ data class StorageUsage(
     val localCovers: Long,
     /** the app itself and its settings, everything not counted above */
     val appData: Long,
+    /** animated cover videos kept by the download option */
+    val animatedCovers: Long = 0L,
+    val artistPhotos: Long = 0L,
+    val artistBanners: Long = 0L,
+    val artistMotion: Long = 0L,
+    val artistLogos: Long = 0L,
 ) {
-    val mochy: Long get() = cache + downloads + database + localCovers + appData
+    val artistAssets: Long get() = artistPhotos + artistBanners + artistMotion + artistLogos
+    val mochy: Long get() = cache + downloads + database + localCovers + animatedCovers + artistAssets + appData
     val phone: DriveUsage get() = drives.first()
 }
 
@@ -140,6 +147,16 @@ class StorageViewModel @Inject constructor(
     /** Deletes the cover pictures saved for local songs. The songs and their files stay. */
     fun clearLocalCovers() = runBusy {
         com.mochyy.mochymusic.importer.LocalArtwork.clearAll(context, database)
+    }
+
+    /** deletes the animated cover videos kept by the download option. */
+    fun clearAnimatedCovers() = runBusy {
+        com.mochyy.mochymusic.ui.player.forgetKeptCanvases(context)
+    }
+
+    /** deletes one kind of saved artist media. */
+    fun clearArtistAssets(kind: com.mochyy.mochymusic.playback.ArtistAssetKind) = runBusy {
+        withContext(Dispatchers.IO) { com.mochyy.mochymusic.playback.ArtistAssets.clear(context, kind) }
     }
 
     fun removeAllDownloads() = runBusy {
@@ -214,13 +231,21 @@ class StorageViewModel @Inject constructor(
         val downloads = downloadedSongs
         val db = sizeOf(databases)
         val localCovers = com.mochyy.mochymusic.importer.LocalArtwork.sizeOnDisk(context)
+        val animatedCovers = com.mochyy.mochymusic.ui.player.keptCanvasBytes(context)
+        val artistPhotos = com.mochyy.mochymusic.playback.ArtistAssets.sizeOnDisk(context, com.mochyy.mochymusic.playback.ArtistAssetKind.PHOTO)
+        val artistBanners = com.mochyy.mochymusic.playback.ArtistAssets.sizeOnDisk(context, com.mochyy.mochymusic.playback.ArtistAssetKind.BANNER)
+        val artistMotion = com.mochyy.mochymusic.playback.ArtistAssets.sizeOnDisk(context, com.mochyy.mochymusic.playback.ArtistAssetKind.MOTION)
+        val artistLogos = com.mochyy.mochymusic.playback.ArtistAssets.sizeOnDisk(context, com.mochyy.mochymusic.playback.ArtistAssetKind.LOGO)
+        val artistAssets = artistPhotos + artistBanners + artistMotion + artistLogos
+        // animated covers sit in the cache folder and artist media sits in the data folder, so take both out of those lines once
+        val cacheShown = (cache - animatedCovers).coerceAtLeast(0L)
         // only what sits in the data folder comes off it before the rest is counted, a folder on a card was never in it
         val onCards = listOf(songCacheDir to songCache, downloadDir to downloadedSongs).filter { (dir, _) -> dir.parentFile != context.filesDir }
-        val rest = (sizeOf(dataDir) - (cache + downloads - onCards.sumOf { it.second }) - db - localCovers).coerceAtLeast(0L)
+        val rest = (sizeOf(dataDir) - (cache + downloads - onCards.sumOf { it.second }) - db - localCovers - artistAssets).coerceAtLeast(0L)
         val apk = context.applicationInfo.run {
             (listOf(sourceDir) + splitSourceDirs.orEmpty()).sumOf { File(it).length() }
         }
-        val total = cache + downloads + db + localCovers + rest + apk
+        val total = cache + downloads + db + localCovers + animatedCovers + artistAssets + rest + apk
         val phone = DriveUsage(
             label = context.getString(R.string.storage_place_phone),
             isPhone = true,
@@ -244,11 +269,16 @@ class StorageViewModel @Inject constructor(
             }
         return StorageUsage(
             drives = listOf(phone) + cards,
-            cache = cache,
+            cache = cacheShown,
             downloads = downloads,
             database = db,
             localCovers = localCovers,
             appData = rest + apk,
+            animatedCovers = animatedCovers,
+            artistPhotos = artistPhotos,
+            artistBanners = artistBanners,
+            artistMotion = artistMotion,
+            artistLogos = artistLogos,
         )
     }
 

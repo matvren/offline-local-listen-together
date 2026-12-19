@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -79,7 +80,7 @@ fun StorageScreen(navController: NavController, viewModel: StorageViewModel = hi
         Spacer(Modifier.height(22.dp))
         SectionText(usage?.let { headline(it) } ?: stringResource(R.string.storage_measuring))
         Spacer(Modifier.height(14.dp))
-        BreakdownCard(usage)
+        BreakdownCard(usage, viewModel)
 
         Spacer(Modifier.height(26.dp))
         SectionText(stringResource(R.string.storage_junk_title))
@@ -159,7 +160,8 @@ private fun OverallCard(drive: DriveUsage?) {
 }
 
 @Composable
-private fun BreakdownCard(usage: StorageUsage?) {
+private fun BreakdownCard(usage: StorageUsage?, viewModel: StorageViewModel) {
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     StorageCardColumn {
         Text(stringResource(R.string.storage_breakdown_title), style = storageText(17f))
         Spacer(Modifier.height(14.dp))
@@ -170,6 +172,8 @@ private fun BreakdownCard(usage: StorageUsage?) {
                 BarPart(DatabaseRed, usage?.database ?: 0),
                 BarPart(CoversYellow, usage?.localCovers ?: 0),
                 BarPart(AppDataBlue, usage?.appData ?: 0),
+                BarPart(CoversYellow, usage?.animatedCovers ?: 0),
+                BarPart(AppDataBlue, usage?.artistAssets ?: 0),
             ),
             total = usage?.mochy ?: 0,
         )
@@ -181,6 +185,66 @@ private fun BreakdownCard(usage: StorageUsage?) {
             LegendRow(CoversYellow, stringResource(R.string.storage_legend_local_covers), usage?.let { formatSize(it.localCovers) })
             LegendRow(AppDataBlue, stringResource(R.string.storage_legend_app_data), usage?.let { formatSize(it.appData) })
         }
+        Spacer(Modifier.height(18.dp))
+        Text(stringResource(R.string.storage_download_extras_title), style = storageText(15f, FontWeight.SemiBold))
+        Spacer(Modifier.height(10.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            ExtraRow(
+                label = stringResource(R.string.storage_extra_animated_covers),
+                color = CoversYellow,
+                bytes = usage?.animatedCovers,
+                onClear = { scope.launch { viewModel.clearAnimatedCovers() } },
+            )
+            ExtraRow(
+                label = stringResource(R.string.storage_extra_artist_photos),
+                color = AppDataBlue,
+                bytes = usage?.artistPhotos,
+                onClear = { scope.launch { viewModel.clearArtistAssets(com.mochyy.mochymusic.playback.ArtistAssetKind.PHOTO) } },
+            )
+            ExtraRow(
+                label = stringResource(R.string.storage_extra_artist_banners),
+                color = AppDataBlue,
+                bytes = usage?.artistBanners,
+                onClear = { scope.launch { viewModel.clearArtistAssets(com.mochyy.mochymusic.playback.ArtistAssetKind.BANNER) } },
+            )
+            ExtraRow(
+                label = stringResource(R.string.storage_extra_artist_motion),
+                color = AppDataBlue,
+                bytes = usage?.artistMotion,
+                onClear = { scope.launch { viewModel.clearArtistAssets(com.mochyy.mochymusic.playback.ArtistAssetKind.MOTION) } },
+            )
+            ExtraRow(
+                label = stringResource(R.string.storage_extra_artist_logos),
+                color = AppDataBlue,
+                bytes = usage?.artistLogos,
+                onClear = { scope.launch { viewModel.clearArtistAssets(com.mochyy.mochymusic.playback.ArtistAssetKind.LOGO) } },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ExtraRow(label: String, color: Color, bytes: Long?, onClear: () -> Unit) {
+    val menuState = LocalMenuState.current
+    val title = stringResource(R.string.storage_clear_asset_title, label)
+    val message = stringResource(R.string.storage_clear_asset_message, label)
+    val action = stringResource(R.string.storage_clear_asset_action)
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Box(Modifier.size(10.dp).clip(CircleShape).background(color))
+        Spacer(Modifier.width(10.dp))
+        Text(label, style = storageText(13f, FontWeight.Medium, StorageMuted, 0f), modifier = Modifier.weight(1f))
+        Text(bytes?.let { formatSize(it) } ?: "—", style = storageText(13f, FontWeight.Medium, StorageMuted, 0f))
+        Spacer(Modifier.width(10.dp))
+        Text(
+            stringResource(R.string.storage_clear_asset_button),
+            style = storageText(12f, FontWeight.SemiBold, if ((bytes ?: 0L) > 0L) StorageDanger else StorageMuted, 0f),
+            modifier = Modifier
+                .clip(CircleShape)
+                .clickable(enabled = (bytes ?: 0L) > 0L) {
+                    menuState.showConfirm(title, message, action, onClear)
+                }
+                .padding(horizontal = 4.dp, vertical = 2.dp),
+        )
     }
 }
 
@@ -272,14 +336,6 @@ private fun ClearButtons(viewModel: StorageViewModel, downloadCount: Int, usage:
     val gifTitle = stringResource(R.string.storage_clear_canvas_gifs_title)
     val gifMessage = stringResource(R.string.storage_clear_canvas_gifs_message)
     val gifAction = stringResource(R.string.storage_clear_canvas_gifs_action)
-    val coversRefresh = remember { androidx.compose.runtime.mutableIntStateOf(0) }
-    // the animated covers kept by keep animated covers, measured again after a clear
-    val keptCovers by androidx.compose.runtime.produceState(0L, coversRefresh.intValue, busy) {
-        value = com.mochyy.mochymusic.ui.player.keptCanvasBytes(context)
-    }
-    val keptTitle = stringResource(R.string.storage_clear_animated_covers_title)
-    val keptMessage = stringResource(R.string.storage_clear_animated_covers_message)
-    val keptAction = stringResource(R.string.storage_clear_animated_covers_action)
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         StorageActionButton(
             label = removeAction,
@@ -311,21 +367,6 @@ private fun ClearButtons(viewModel: StorageViewModel, downloadCount: Int, usage:
                     scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                         com.mochyy.mochymusic.discord.CanvasGifStore.clear(context)
                         gifRefresh.intValue++
-                    }
-                }
-            },
-        )
-        StorageActionButton(
-            label = stringResource(R.string.storage_clear_animated_covers),
-            detail = if (keptCovers <= 0L) stringResource(R.string.storage_animated_covers_none)
-            else stringResource(R.string.storage_animated_covers_detail, formatSize(keptCovers)),
-            danger = true,
-            enabled = !busy && keptCovers > 0L,
-            onClick = {
-                menuState.showConfirm(keptTitle, keptMessage, keptAction) {
-                    scope.launch {
-                        com.mochyy.mochymusic.ui.player.forgetKeptCanvases(context)
-                        coversRefresh.intValue++
                     }
                 }
             },

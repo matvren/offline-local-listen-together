@@ -1,0 +1,337 @@
+// ArtistAssets.kt
+
+package com.mochyy.mochymusic.playback
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.mochyy.mochymusic.backend.CanvasBackend
+import com.mochyy.mochymusic.backend.CoverBackend
+import com.mochyy.mochymusic.backend.CatalogBackend
+import com.mochyy.mochymusic.constants.DownloadAnimatedArtistBannersKey
+import com.mochyy.mochymusic.constants.DownloadArtistBannersKey
+import com.mochyy.mochymusic.constants.DownloadArtistLogosKey
+import com.mochyy.mochymusic.constants.DownloadArtistPhotosKey
+import com.mochyy.mochymusic.db.entities.Song
+import com.mochyy.mochymusic.module.catalog.ArtistItem
+import com.mochyy.mochymusic.module.catalog.SearchFilter
+import com.mochyy.mochymusic.ui.player.appleArtworkUrl
+import com.mochyy.mochymusic.utils.AppProxy
+import com.mochyy.mochymusic.utils.dataStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+
+/** the kinds of artist media the download options can save, each in its own file name inside an artist's folder */
+enum class ArtistAssetKind(val fileName: String) {
+    PHOTO("photo.jpg"),
+    BANNER("banner.jpg"),
+    MOTION("motion"),
+    LOGO("logo.png"),
+}
+
+/** saves artist photos, banners, animated banners and custom logos for downloaded songs, following the download options */
+object ArtistAssets {
+    private const val ROOT = "artist_assets"
+    private const val PREFS = "artist_assets"
+    private const val ATTEMPTED = "attempted"
+    private const val MaxImageBytes = 25L * 1024 * 1024
+    private const val MaxMotionBytes = 100L * 1024 * 1024
+
+    private val client: OkHttpClient by lazy {
+        AppProxy.sharedClient.newBuilder()
+            .callTimeout(90, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun root(context: Context) = File(context.applicationContext.filesDir, ROOT)
+
+    private fun prefs(context: Context): SharedPreferences =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun artistFolder(context: Context, key: String) = File(root(context), key)
+
+    private fun artistKey(name: String): String {
+        val normalized = name.trim().lowercase(Locale.ROOT)
+        val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray())
+        return digest.take(12).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun attemptedKey(kind: ArtistAssetKind, key: String) = "${kind.name.lowercase(Locale.ROOT)}:$key"
+
+    private fun attempted(prefs: SharedPreferences): Set<String> = prefs.getStringSet(ATTEMPTED, emptySet()).orEmpty()
+
+    private fun markAttempted(prefs: SharedPreferences, kind: ArtistAssetKind, key: String) {
+        prefs.edit().putStringSet(ATTEMPTED, attempted(prefs) + attemptedKey(kind, key)).apply()
+    }
+
+    private fun hasSaved(folder: File, kind: ArtistAssetKind): Boolean {
+        val file = File(folder, kind.fileName)
+        return if (kind == ArtistAssetKind.MOTION) file.isDirectory && (file.listFiles()?.any { it.isFile } == true)
+        else file.isFile && file.length() > 0L
+    }
+
+    /** true when an artist still misses an enabled asset that has not been asked about yet */
+    suspend fun hasPending(context: Context, song: Song): Boolean = withContext(Dispatchers.IO) {
+        val data = context.dataStore.data.first()
+        val wantPhoto = data[DownloadArtistPhotosKey] ?: false
+        val wantBanner = data[DownloadArtistBannersKey] ?: false
+        val wantMotion = data[DownloadAnimatedArtistBannersKey] ?: false
+        val wantLogo = data[DownloadArtistLogosKey] ?: false
+        if (!wantPhoto && !wantBanner && !wantMotion && !wantLogo) return@withContext false
+        val tried = attempted(prefs(context))
+        val kinds = buildList {
+            if (wantPhoto) add(ArtistAssetKind.PHOTO)
+            if (wantBanner) add(ArtistAssetKind.BANNER)
+            if (wantMotion) add(ArtistAssetKind.MOTION)
+            if (wantLogo) add(ArtistAssetKind.LOGO)
+        }
+        song.artists.any { artist ->
+            val name = artist.name.trim()
+            if (name.length < 2) return@any false
+            val key = artistKey(name)
+            val folder = artistFolder(context, key)
+            kinds.any { kind -> !hasSaved(folder, kind) && attemptedKey(kind, key) !in tried }
+        }
+    }
+
+    /** saves every enabled artist asset for each artist on the song; missing sources are skipped and asked again later */
+    suspend fun saveForSong(context: Context, song: Song) = withContext(Dispatchers.IO) {
+        val prefsData = context.dataStore.data.first()
+        val wantPhoto = prefsData[DownloadArtistPhotosKey] ?: false
+        val wantBanner = prefsData[DownloadArtistBannersKey] ?: false
+        val wantMotion = prefsData[DownloadAnimatedArtistBannersKey] ?: false
+        val wantLogo = prefsData[DownloadArtistLogosKey] ?: false
+        if (!wantPhoto && !wantBanner && !wantMotion && !wantLogo) return@withContext
+        val store = prefs(context)
+        val tried = attempted(store).toMutableSet()
+
+        for (artist in song.artists) {
+            val name = artist.name.trim()
+            if (name.length < 2) continue
+            val key = artistKey(name)
+            val folder = artistFolder(context, key)
+
+            if (wantPhoto && !hasSaved(folder, ArtistAssetKind.PHOTO) && attemptedKey(ArtistAssetKind.PHOTO, key) !in tried) {
+                val url = resolvePhoto(name, artist.id)
+                if (url != null && saveImage(url, File(folder, ArtistAssetKind.PHOTO.fileName), MaxImageBytes)) {
+                    markAttempted(store, ArtistAssetKind.PHOTO, key)
+                    tried += attemptedKey(ArtistAssetKind.PHOTO, key)
+                } else if (url == null && CoverBackend.providers.isNotEmpty()) {
+                    // the sources answered and had no photo for this artist, so don't keep asking each launch
+                    markAttempted(store, ArtistAssetKind.PHOTO, key)
+                    tried += attemptedKey(ArtistAssetKind.PHOTO, key)
+                }
+            }
+
+            val needsEditorial = (wantBanner && !hasSaved(folder, ArtistAssetKind.BANNER)) ||
+                (wantMotion && !hasSaved(folder, ArtistAssetKind.MOTION)) ||
+                (wantLogo && !hasSaved(folder, ArtistAssetKind.LOGO))
+            if (!needsEditorial) continue
+            val pendingKinds = buildList {
+                if (wantBanner && !hasSaved(folder, ArtistAssetKind.BANNER) && attemptedKey(ArtistAssetKind.BANNER, key) !in tried) add(ArtistAssetKind.BANNER)
+                if (wantMotion && !hasSaved(folder, ArtistAssetKind.MOTION) && attemptedKey(ArtistAssetKind.MOTION, key) !in tried) add(ArtistAssetKind.MOTION)
+                if (wantLogo && !hasSaved(folder, ArtistAssetKind.LOGO) && attemptedKey(ArtistAssetKind.LOGO, key) !in tried) add(ArtistAssetKind.LOGO)
+            }
+            if (pendingKinds.isEmpty()) continue
+            if (CanvasBackend.providers.isEmpty()) continue
+            val editorial = runCatching {
+                withTimeoutOrNull(15_000L) { CanvasBackend.artistEditorial(name) }
+            }.getOrNull()
+            if (editorial == null) {
+                // provider answered with no editorial data; stop retrying these kinds for this artist
+                pendingKinds.forEach { kind ->
+                    markAttempted(store, kind, key)
+                    tried += attemptedKey(kind, key)
+                }
+                continue
+            }
+            if (ArtistAssetKind.BANNER in pendingKinds) {
+                val raw = editorial.previewFrameUrl ?: editorial.bannerUrl
+                if (raw != null && saveImage(appleArtUrl(raw, 1600, 1600, "jpg"), File(folder, ArtistAssetKind.BANNER.fileName), MaxImageBytes)) {
+                    markAttempted(store, ArtistAssetKind.BANNER, key)
+                    tried += attemptedKey(ArtistAssetKind.BANNER, key)
+                }
+            }
+            if (ArtistAssetKind.MOTION in pendingKinds) {
+                val raw = editorial.motionSquareUrl ?: editorial.motionVideoUrl
+                if (raw != null && saveMotion(raw, File(folder, ArtistAssetKind.MOTION.fileName), MaxMotionBytes)) {
+                    markAttempted(store, ArtistAssetKind.MOTION, key)
+                    tried += attemptedKey(ArtistAssetKind.MOTION, key)
+                }
+            }
+            if (ArtistAssetKind.LOGO in pendingKinds) {
+                val raw = editorial.logoUrl
+                if (raw != null) {
+                    val aspect = editorial.logoAspect ?: 3f
+                    val height = (900 / aspect).toInt().coerceAtLeast(1)
+                    if (saveImage(appleArtUrl(raw, 900, height, "png"), File(folder, ArtistAssetKind.LOGO.fileName), MaxImageBytes)) {
+                        markAttempted(store, ArtistAssetKind.LOGO, key)
+                        tried += attemptedKey(ArtistAssetKind.LOGO, key)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun appleArtUrl(url: String, width: Int, height: Int, format: String): String =
+        if ("{w}" in url) appleArtworkUrl(url, width, height, format) else url
+
+    private suspend fun resolvePhoto(name: String, artistId: String?): String? {
+        val cover = runCatching {
+            withTimeoutOrNull(12_000L) { CoverBackend.resolveArtistImage(name, artistId) }
+        }.getOrNull()
+        if (!cover.isNullOrBlank()) return cover
+        return runCatching {
+            withTimeoutOrNull(10_000L) {
+                val id = CatalogBackend.search(name, SearchFilter.FILTER_ARTIST).getOrNull()
+                    ?.items?.filterIsInstance<ArtistItem>()?.firstOrNull()?.id ?: return@withTimeoutOrNull null
+                CatalogBackend.artist(id).getOrNull()?.artist?.thumbnail?.takeIf { it.isNotBlank() }
+            }
+        }.getOrNull()
+    }
+
+    private fun saveImage(url: String, target: File, maxBytes: Long): Boolean = runCatching {
+        val bytes = fetchBytes(url, maxBytes) ?: return false
+        if (bytes.isEmpty()) return false
+        target.parentFile?.mkdirs()
+        val temp = File(target.parentFile, "${target.name}.tmp")
+        temp.writeBytes(bytes)
+        if (target.exists()) target.delete()
+        if (!temp.renameTo(target)) {
+            temp.copyTo(target, overwrite = true)
+            temp.delete()
+        }
+        target.isFile && target.length() > 0L
+    }.getOrDefault(false)
+
+    private fun saveMotion(url: String, target: File, maxBytes: Long): Boolean = runCatching {
+        if (target.isDirectory && target.listFiles()?.any { it.isFile } == true) return true
+        val tempDir = File(target.parentFile, "${target.name}.tmp")
+        if (tempDir.exists()) tempDir.deleteRecursively()
+        val ok = if (url.contains(".m3u8", ignoreCase = true)) saveHls(url, tempDir, maxBytes)
+        else saveDirect(url, tempDir, maxBytes)
+        if (!ok) {
+            tempDir.deleteRecursively()
+            return false
+        }
+        if (target.exists()) target.deleteRecursively()
+        if (!tempDir.renameTo(target)) {
+            tempDir.copyTo(target, overwrite = true)
+            tempDir.deleteRecursively()
+        }
+        target.isDirectory && target.listFiles()?.any { it.isFile } == true
+    }.getOrDefault(false)
+
+    private fun saveDirect(url: String, outDir: File, maxBytes: Long): Boolean {
+        val bytes = fetchBytes(url, maxBytes) ?: return false
+        outDir.mkdirs()
+        File(outDir, "video.mp4").writeBytes(bytes)
+        return bytes.isNotEmpty()
+    }
+
+    private fun saveHls(url: String, outDir: File, maxBytes: Long): Boolean {
+        val playlist = fetchText(url) ?: return false
+        var mediaUrl = url
+        var media = playlist
+        if ("#EXT-X-STREAM-INF" in playlist) {
+            val variant = playlist.lineSequence().map { it.trim() }
+                .filter { it.isNotEmpty() && !it.startsWith("#") }.firstOrNull() ?: return false
+            val variantUrl = resolveUrl(url, variant) ?: return false
+            mediaUrl = variantUrl
+            media = fetchText(variantUrl) ?: return false
+        }
+        outDir.mkdirs()
+        var total = 0L
+        var segment = 0
+        for (line in media.lineSequence().map { it.trim() }) {
+            if (line.isEmpty() || line.startsWith("#")) {
+                if (line.startsWith("#EXT-X-MAP")) {
+                    val mapUrl = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.let { resolveUrl(mediaUrl, it) }
+                    if (mapUrl != null) {
+                        val bytes = fetchBytes(mapUrl, maxBytes - total) ?: return false
+                        total += bytes.size
+                        File(outDir, "init.bin").writeBytes(bytes)
+                    }
+                }
+                continue
+            }
+            val segUrl = resolveUrl(mediaUrl, line) ?: continue
+            val bytes = fetchBytes(segUrl, maxBytes - total) ?: return false
+            total += bytes.size
+            if (total > maxBytes) return false
+            File(outDir, "seg_%05d.ts".format(segment++)).writeBytes(bytes)
+        }
+        File(outDir, "playlist.m3u8").writeText(media)
+        return segment > 0 || File(outDir, "init.bin").isFile
+    }
+
+    private fun resolveUrl(base: String, part: String): String? {
+        val parsed = base.toHttpUrlOrNull() ?: return null
+        return parsed.resolve(part)?.toString()
+    }
+
+    private fun fetchBytes(url: String, maxBytes: Long): ByteArray? {
+        if (maxBytes <= 0L) return null
+        return try {
+            val request = Request.Builder().url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val body = response.body ?: return null
+                if (body.contentLength() > maxBytes) return null
+                val bytes = body.bytes()
+                if (bytes.size > maxBytes) null else bytes
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun fetchText(url: String): String? = try {
+        val request = Request.Builder().url(url)
+            .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+            .build()
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) null else response.body?.string()
+        }
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun fileOf(context: Context, folder: File, kind: ArtistAssetKind): File = File(folder, kind.fileName)
+
+    fun sizeOnDisk(context: Context, kind: ArtistAssetKind): Long {
+        val root = root(context)
+        if (!root.isDirectory) return 0L
+        return root.listFiles().orEmpty().filter { it.isDirectory }.sumOf { folder ->
+            val target = fileOf(context, folder, kind)
+            if (kind == ArtistAssetKind.MOTION) {
+                if (target.isDirectory) target.walkTopDown().filter { it.isFile }.sumOf { it.length() } else 0L
+            } else if (target.isFile) target.length() else 0L
+        }
+    }
+
+    fun clear(context: Context, kind: ArtistAssetKind) {
+        val root = root(context)
+        if (root.isDirectory) {
+            root.listFiles().orEmpty().filter { it.isDirectory }.forEach { folder ->
+                val target = File(folder, kind.fileName)
+                if (target.isDirectory) target.deleteRecursively() else target.delete()
+                if (folder.listFiles()?.isEmpty() == true) folder.delete()
+            }
+        }
+        val store = prefs(context)
+        val prefix = "${kind.name.lowercase(Locale.ROOT)}:"
+        val kept = attempted(store).filterNot { it.startsWith(prefix) }.toSet()
+        store.edit().putStringSet(ATTEMPTED, kept).apply()
+    }
+}

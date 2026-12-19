@@ -516,7 +516,8 @@ internal fun JoinRoomBody(
         onGranted = { localAllowed = true },
         onDenied = { TopToaster.error(context.getString(R.string.together_local_network_needed)) },
     )
-    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    // local join finds rooms on its own, so the keyboard stays closed until the code boxes are tapped
+    LaunchedEffect(local) { if (!local) runCatching { focus.requestFocus() } }
 
     // keep looking for local rooms while this screen is open, so a host that just made one shows up
     LaunchedEffect(local, localAllowed, refresh) {

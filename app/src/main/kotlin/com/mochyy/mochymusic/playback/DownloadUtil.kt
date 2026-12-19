@@ -30,6 +30,7 @@ import com.mochyy.mochymusic.constants.DownloadQuality
 import com.mochyy.mochymusic.constants.DownloadQualityKey
 import com.mochyy.mochymusic.constants.IpVersionKey
 import com.mochyy.mochymusic.constants.KeepCanvasesKey
+import com.mochyy.mochymusic.constants.DownloadAnimatedCoversKey
 import com.mochyy.mochymusic.constants.OfflineModeKey
 import com.mochyy.mochymusic.importer.LocalArtwork
 import com.mochyy.mochymusic.ui.player.findCanvas
@@ -372,6 +373,9 @@ constructor(
         scope.launch { followAutoDownloads(context) }
         // older downloads finished before their cover, lyrics and animated cover were saved: catch them up in the background
         scope.launch { backfillExtras() }
+        // older downloads whose artist assets or animated cover were not saved yet: catch them up too
+        scope.launch { backfillArtistAssets() }
+        scope.launch { backfillAnimatedCovers() }
 
         // offline mode holds downloads where they are rather than failing them and they carry on when it's turned off, only then since resuming whenever offline reads off would undo downloads paused for another reason
         scope.launch {
@@ -486,13 +490,14 @@ constructor(
     /** One lyrics lookup at a time: an album finishing downloading would otherwise ask every provider at once per song. */
     private val lyricsLock = Mutex()
 
-    // a downloaded song's extras saved with it so they're there offline: lyrics, cover and animated cover
+    // a downloaded song's extras saved with it so they're there offline: lyrics, cover, animated cover and the artists' media
     private suspend fun saveExtras(songId: String): Boolean {
         if (!hasInternet()) return false
         val song = runCatching { database.song(songId).first() }.getOrNull() ?: return false
         runCatching { saveLyrics(songId) }
         runCatching { saveCover(song) }
-        runCatching { saveCanvas(song) }
+        runCatching { if (saveCanvas(song)) markCanvasDone(songId) }
+        runCatching { ArtistAssets.saveForSong(appContext, song) }
         markExtrasDone(songId)
         return true
     }
@@ -524,6 +529,44 @@ constructor(
         for (id in completed) {
             if (id in done || count >= 10) continue
             if (!saveExtras(id)) break
+            count++
+        }
+    }
+
+    private fun canvasDone(): Set<String> = extrasPrefs.getStringSet("canvas_done", emptySet()).orEmpty()
+
+    private fun markCanvasDone(songId: String) {
+        extrasPrefs.edit().putStringSet("canvas_done", canvasDone() + songId).apply()
+    }
+
+    // catches up animated covers for old downloads when the animated covers download option is turned on
+    private suspend fun backfillAnimatedCovers() {
+        if (!hasInternet()) return
+        if (!(appContext.dataStore.data.first()[DownloadAnimatedCoversKey] ?: false)) return
+        val done = canvasDone()
+        val completed = downloads.value.values.filter { it.state == Download.STATE_COMPLETED }.map { it.request.id }
+        var count = 0
+        for (id in completed) {
+            if (id in done || count >= 10) continue
+            val song = runCatching { database.song(id).first() }.getOrNull() ?: continue
+            if (runCatching { saveCanvas(song) }.getOrDefault(false)) {
+                markCanvasDone(id)
+                count++
+            }
+        }
+    }
+
+    // catches up artist photos, banners, animated banners and logos for old downloads, a few songs per launch
+    private suspend fun backfillArtistAssets() {
+        if (!hasInternet()) return
+        val completed = downloads.value.values.filter { it.state == Download.STATE_COMPLETED }.map { it.request.id }
+        var count = 0
+        for (id in completed) {
+            if (count >= 10) break
+            val song = runCatching { database.song(id).first() }.getOrNull() ?: continue
+            val pending = runCatching { ArtistAssets.hasPending(appContext, song) }.getOrDefault(false)
+            if (!pending) continue
+            runCatching { ArtistAssets.saveForSong(appContext, song) }
             count++
         }
     }
@@ -563,20 +606,23 @@ constructor(
         database.query { update(song.song.copy(thumbnailUrl = saved)) }
     }
 
-    // a downloaded song's animated cover looked up and its video kept in the player's canvas cache
-    private suspend fun saveCanvas(song: com.mochyy.mochymusic.db.entities.Song) {
-        if (OfflineMode.isOn) return
-        val keep = appContext.dataStore.data.first()[KeepCanvasesKey] ?: true
-        if (!keep) return
+    // a downloaded song's animated cover looked up and its video kept in the player's canvas cache, only when both switches allow it
+    private suspend fun saveCanvas(song: com.mochyy.mochymusic.db.entities.Song): Boolean {
+        if (OfflineMode.isOn) return false
+        val data = appContext.dataStore.data.first()
+        val keep = data[KeepCanvasesKey] ?: true
+        val autoDownload = data[DownloadAnimatedCoversKey] ?: false
+        if (!keep || !autoDownload) return false
         val title = normalizeCanvasSongTitle(song.song.title)
         val artist = normalizeCanvasArtistName(song.artists.firstOrNull()?.name.orEmpty())
-        if (title.length < 2 || artist.length < 2) return
+        if (title.length < 2 || artist.length < 2) return false
         val found = runCatching {
             withTimeoutOrNull(20_000L) {
                 findCanvas(appContext, title, artist, durationSec = song.song.duration.takeIf { it > 0 })
             }
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return false
         prefetchCanvasVideo(appContext, found)
+        return true
     }
 
     // the downloaded file's real size into the song's format record, playback checks the download holds the whoel song against that size and a flac is several times the size youtube's stream was recorded at

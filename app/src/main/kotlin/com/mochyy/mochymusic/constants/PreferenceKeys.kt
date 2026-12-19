@@ -1122,6 +1122,12 @@ val CanvasWifiOnlyKey = booleanPreferencesKey("canvasWifiOnly")
 val CanvasBestQualityKey = booleanPreferencesKey("canvasBestQuality")
 // keeps which animated cover each song has and its video on the phone, so covers seen before start at once and skip the lookups; on by default
 val KeepCanvasesKey = booleanPreferencesKey("keepCanvases")
+// download options: which extra media saves with a downloaded song; each is off until turned on
+val DownloadAnimatedCoversKey = booleanPreferencesKey("downloadAnimatedCovers")
+val DownloadArtistPhotosKey = booleanPreferencesKey("downloadArtistPhotos")
+val DownloadArtistBannersKey = booleanPreferencesKey("downloadArtistBanners")
+val DownloadAnimatedArtistBannersKey = booleanPreferencesKey("downloadAnimatedArtistBanners")
+val DownloadArtistLogosKey = booleanPreferencesKey("downloadArtistLogos")
 // which canvas sources get asked first; spotify only joins once it's turned on and signed in on its own page
 val CanvasOrderKey = stringPreferencesKey("canvasOrder")
 // the canvas sources in the order people dragged them (apple_music, tidal, spotify), filled once from the old six-way order
