@@ -1841,7 +1841,7 @@ private fun PlayerSheet(
         }
         PageBackHandler(state, pageOpen = { transition.page != PlayerPage.NONE }) { transition.close() }
         // system back should leave the open player too; the sheet's own handler only covers the expanded case on some phones
-        androidx.activity.compose.BackHandler(enabled = state.isExpandedOrExpanding) {
+        androidx.activity.compose.BackHandler(enabled = !state.isCollapsed && !state.isDismissed) {
             if (state.backInterceptor?.invoke() != true) state.collapseSoft()
         }
 

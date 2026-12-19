@@ -788,6 +788,16 @@ class MainActivity : ComponentActivity() {
 
                 PlayerSystemBarsSync(playerBottomSheetState)
 
+                // leaving the player for an artist or album page closes the open player
+                LaunchedEffect(navController) {
+                    navController.currentBackStackEntryFlow.collect { entry ->
+                        val route = entry.destination.route.orEmpty()
+                        if (route.startsWith("artist/") || route.startsWith("album/")) {
+                            playerBottomSheetState.collapseSoft()
+                        }
+                    }
+                }
+
                 val sharedBarRow = wideBar != null
                 val playerAwareWindowInsets = remember(
                     bottomInset,
@@ -1494,7 +1504,7 @@ class MainActivity : ComponentActivity() {
                     // kept in its own scope so crossing progress 0.2 mid-spring never recomposes the root scaffold
                     com.mochyy.mochymusic.ui.utils.OwnScope {
                         // back should leave the open player even though the sheet is composed before the nav host
-                        androidx.activity.compose.BackHandler(enabled = playerBottomSheetState.isExpandedOrExpanding) {
+                        androidx.activity.compose.BackHandler(enabled = !playerBottomSheetState.isCollapsed && !playerBottomSheetState.isDismissed) {
                             if (playerBottomSheetState.backInterceptor?.invoke() != true) playerBottomSheetState.collapseSoft()
                         }
                         val playerOpen by remember { derivedStateOf { playerBottomSheetState.progress > 0.2f } }
@@ -1573,6 +1583,11 @@ class MainActivity : ComponentActivity() {
 
                     com.mochyy.mochymusic.ui.launch.KeepLookStartupArmed()
                     com.mochyy.mochymusic.ui.launch.LookStartupOverlay(plays = lookStartup, hold = choosingProfile)
+
+                    // last back handler so it wins over the nav host and any sheet's own handler
+                    androidx.activity.compose.BackHandler(enabled = !playerBottomSheetState.isCollapsed && !playerBottomSheetState.isDismissed) {
+                        if (playerBottomSheetState.backInterceptor?.invoke() != true) playerBottomSheetState.collapseSoft()
+                    }
 
                     // over the intro's mark, which holds still until someone's picked and then flies as usual
                     if (choosingProfile) {
