@@ -203,7 +203,6 @@ private fun generalItems(): List<SettingsItem> {
 }
 
 // download options: separate switches for the extra media saved with downloaded songs
-@Composable
 private fun PopupSheetState.showDownloadOptionsSheet() {
     showWithHandle {
         val navBottom = WindowInsets.stableSystemBars.asPaddingValues().calculateBottomPadding()
