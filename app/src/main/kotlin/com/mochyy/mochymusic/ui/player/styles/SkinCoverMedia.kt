@@ -38,6 +38,7 @@ import com.mochyy.mochymusic.ui.player.CanvasArtworkPlayer
 import com.mochyy.mochymusic.ui.player.SongVideo
 import com.mochyy.mochymusic.ui.player.SongVideoLookup
 import com.mochyy.mochymusic.ui.player.YouTubeVideoBackground
+import com.mochyy.mochymusic.ui.player.canvasBlockedByNetwork
 import com.mochyy.mochymusic.ui.player.findCanvasCached
 import com.mochyy.mochymusic.ui.player.rememberSongVideoLookup
 import com.mochyy.mochymusic.utils.rememberDataSaverActive
@@ -186,8 +187,9 @@ private fun rememberAnimatedCover(mediaId: String, title: String, artist: String
     }
     LaunchedEffect(mediaId, title, artist, enabled, wifiOnly) {
         if (!enabled || found.url != null) return@LaunchedEffect
-        val metered = context.getSystemService<ConnectivityManager>()?.isActiveNetworkMetered == true
-        if (mediaId.isBlank() || title.isBlank() || artist.isBlank() || (wifiOnly && metered)) {
+        if (mediaId.isBlank() || title.isBlank() || artist.isBlank() ||
+            canvasBlockedByNetwork(context, wifiOnly)
+        ) {
             found = AnimatedLookup(null, searching = false)
             return@LaunchedEffect
         }

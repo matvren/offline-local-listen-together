@@ -953,10 +953,8 @@ private fun HeroMedia(
         val id = item.mediaId ?: return@LaunchedEffect
         if (!canvasEnabled) return@LaunchedEffect
 
-        val connectivityManager = context.getSystemService<android.net.ConnectivityManager>()
-        if (canvasWifiOnly && connectivityManager?.isActiveNetworkMetered == true) return@LaunchedEffect
-        // data saver keeps the cover still, a canvas is a video loop
-        if (com.mochyy.mochymusic.utils.DataSaver.isActive(context)) return@LaunchedEffect
+        // Wi-Fi only and data saver hold the cover still online; offline the saved canvas still plays
+        if (com.mochyy.mochymusic.ui.player.canvasBlockedByNetwork(context, canvasWifiOnly)) return@LaunchedEffect
 
         CanvasArtworkPlaybackCache.get(id)?.let {
             canvasArtwork = it

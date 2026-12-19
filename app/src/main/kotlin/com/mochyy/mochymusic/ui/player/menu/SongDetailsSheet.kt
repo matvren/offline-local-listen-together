@@ -111,7 +111,7 @@ fun SongDetailsSheet(
                     // every artist credited each in its own row, a duet or a feature lists two or three, and one with no id like a local file has no page to open so it isn't offered
                     song.artists.filter { !it.id.isNullOrBlank() }.forEach { artist ->
                         val artistId = artist.id!!
-                        val avatar by rememberArtistAvatar(artistId)
+                        val avatar by rememberArtistAvatar(artistId, artist.name)
                         DetailRow(
                             title = stringResource(R.string.ps_details_view, artist.name),
                             onClick = { onOpenArtist(artistId) },
@@ -340,10 +340,19 @@ private val ArtistAvatars = ConcurrentHashMap<String, String>()
 
 // the artist's own photo, the library's copy if the artist is in it otherwise the one on their youtube music page, null until or unless one is found
 @Composable
-private fun rememberArtistAvatar(artistId: String): State<String?> {
+private fun rememberArtistAvatar(artistId: String, artistName: String): State<String?> {
     val database = LocalDatabase.current
-    return produceState(initialValue = ArtistAvatars[artistId], artistId) {
+    val context = LocalContext.current
+    return produceState(initialValue = ArtistAvatars[artistId], artistId, artistName) {
         if (value != null) return@produceState
+        // the photo saved with a downloaded song shows offline too
+        val local = withContext(Dispatchers.IO) {
+            runCatching { com.mochyy.mochymusic.playback.ArtistAssets.local(context.applicationContext, artistName).photoUrl }.getOrNull()
+        }
+        if (local != null) {
+            value = local
+            return@produceState
+        }
         val url = withContext(Dispatchers.IO) {
             database.artist(artistId).first()?.artist?.thumbnailUrl
                 ?: CatalogBackend.artist(artistId).getOrNull()?.artist?.thumbnail

@@ -3,6 +3,8 @@
 package com.mochyy.mochymusic.ui.player
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -20,6 +22,7 @@ import com.mochyy.mochymusic.constants.SpotifyCanvasKey
 import com.mochyy.mochymusic.extensions.toEnum
 import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.module.catalog.CanvasArtwork
+import com.mochyy.mochymusic.utils.DataSaver
 import com.mochyy.mochymusic.utils.dataStore
 import com.mochyy.mochymusic.utils.get
 import kotlinx.coroutines.Dispatchers
@@ -116,8 +119,13 @@ internal suspend fun findCanvas(
     if (key != null) {
         val known = CanvasLookupStore.find(context, key)
         if (known?.artwork != null) return known.artwork
-        if (known != null && !refreshMiss) return null
+        if (known != null && !refreshMiss) {
+            // offline a saved cover for the same song still plays even if the lookup key changed
+            CanvasLookupStore.findAny(context, title, artist)?.let { return it }
+            return null
+        }
     }
+    CanvasLookupStore.findAny(context, title, artist)?.let { return it }
     val query = TrackQuery(
         title = title,
         artists = listOf(artist).filter { it.isNotBlank() },
@@ -134,6 +142,16 @@ internal suspend fun findCanvas(
     }
     if (key != null) CanvasLookupStore.keep(context, key, found)
     return found
+}
+
+/** true when an animated cover must stay still: Wi-Fi only is on and the phone is on mobile data, or data saver is on; offline the saved copy still plays */
+internal fun canvasBlockedByNetwork(context: Context, wifiOnly: Boolean): Boolean {
+    val manager = runCatching { context.getSystemService(ConnectivityManager::class.java) }.getOrNull() ?: return false
+    val caps = runCatching { manager.getNetworkCapabilities(manager.activeNetwork) }.getOrNull() ?: return false
+    // no internet connection: the saved or downloaded cover is local, so network switches don't apply
+    if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
+    if (wifiOnly && runCatching { manager.isActiveNetworkMetered }.getOrDefault(false)) return true
+    return DataSaver.isActive(context)
 }
 
 internal suspend fun findCanvasCached(context: Context, mediaId: String, title: String, artist: String, durationSec: Int?): CanvasArtwork? {

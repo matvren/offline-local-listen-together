@@ -99,7 +99,15 @@ internal suspend fun prefetchCanvasVideo(context: Context, artwork: com.mochyy.m
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             .createDataSource()
         try {
-            if (url.contains(".m3u8", ignoreCase = true)) cacheHls(source, url) else cacheFetch(source, url, 250L * 1024 * 1024, collect = false) != null
+            val lower = url.substringBefore('?').lowercase(Locale.ROOT)
+            val direct = lower.endsWith(".mp4") || lower.endsWith(".webm")
+            when {
+                direct -> cacheFetch(source, url, 250L * 1024 * 1024, collect = false) != null
+                // a canvas HLS link may have no .m3u8 in it, so try the playlist first and fall back to one direct file
+                cacheHls(source, url) -> true
+                lower.contains(".m3u8") -> false
+                else -> cacheFetch(source, url, 250L * 1024 * 1024, collect = false) != null
+            }
         } catch (_: Exception) {
             false
         } finally {

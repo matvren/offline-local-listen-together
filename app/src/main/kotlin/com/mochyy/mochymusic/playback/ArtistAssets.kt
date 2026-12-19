@@ -4,6 +4,8 @@ package com.mochyy.mochymusic.playback
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import com.mochyy.mochymusic.backend.CanvasBackend
 import com.mochyy.mochymusic.backend.CoverBackend
@@ -45,6 +47,8 @@ data class LocalArtistAssets(
     val motionUrl: String? = null,
     val logoUrl: String? = null,
     val logoAspect: Float? = null,
+    /** the saved banner is the very same picture as the saved round photo, so the circle would only repeat it */
+    val bannerMatchesPhoto: Boolean = false,
 ) {
     val isEmpty: Boolean get() = photoUrl == null && bannerUrl == null && motionUrl == null && logoUrl == null
 }
@@ -386,13 +390,52 @@ object ArtistAssets {
         val logoAspect = File(folder, LOGO_ASPECT).takeIf { it.isFile }?.let { f ->
             runCatching { f.readText().trim().toFloat() }.getOrNull()?.takeIf { it > 0f }
         }
+        val photoFile = File(folder, ArtistAssetKind.PHOTO.fileName).takeIf { hasSaved(folder, ArtistAssetKind.PHOTO) }
+        val bannerFile = File(folder, ArtistAssetKind.BANNER.fileName).takeIf { hasSaved(folder, ArtistAssetKind.BANNER) }
+        val bannerMatchesPhoto = photoFile != null && bannerFile != null && samePicture(photoFile, bannerFile)
         return LocalArtistAssets(
             photoUrl = urlOf(ArtistAssetKind.PHOTO),
             bannerUrl = urlOf(ArtistAssetKind.BANNER),
             motionUrl = urlOf(ArtistAssetKind.MOTION),
             logoUrl = urlOf(ArtistAssetKind.LOGO),
             logoAspect = logoAspect,
+            bannerMatchesPhoto = bannerMatchesPhoto,
         )
+    }
+
+    // compares small center-cropped copies, so the same picture saved at another size or quality still matches
+    private fun samePicture(first: File, second: File): Boolean = runCatching {
+        val a = smallPixels(first) ?: return@runCatching false
+        val b = smallPixels(second) ?: return@runCatching false
+        var diff = 0L
+        for (i in a.indices) {
+            val x = a[i]
+            val y = b[i]
+            diff += kotlin.math.abs(((x shr 16) and 0xFF) - ((y shr 16) and 0xFF))
+            diff += kotlin.math.abs(((x shr 8) and 0xFF) - ((y shr 8) and 0xFF))
+            diff += kotlin.math.abs((x and 0xFF) - (y and 0xFF))
+        }
+        diff.toDouble() / (a.size * 3) < 12.0
+    }.getOrDefault(false)
+
+    private fun smallPixels(file: File): IntArray? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        if (width <= 0 || height <= 0) return null
+        var sample = 1
+        while (minOf(width, height) / sample > 64) sample *= 2
+        val decoded = BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
+        val side = minOf(decoded.width, decoded.height).coerceAtLeast(1)
+        val crop = Bitmap.createBitmap(decoded, (decoded.width - side) / 2, (decoded.height - side) / 2, side, side)
+        val scaled = Bitmap.createScaledBitmap(crop, 16, 16, true)
+        val pixels = IntArray(16 * 16)
+        scaled.getPixels(pixels, 0, 16, 0, 0, 16, 16)
+        if (scaled !== crop) scaled.recycle()
+        if (crop !== decoded) crop.recycle()
+        decoded.recycle()
+        return pixels
     }
 
     private fun fileOf(context: Context, folder: File, kind: ArtistAssetKind): File = File(folder, kind.fileName)

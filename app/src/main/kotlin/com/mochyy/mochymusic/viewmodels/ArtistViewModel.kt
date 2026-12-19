@@ -187,7 +187,8 @@ class ArtistViewModel @Inject constructor(
             val appleMotion = editorial?.motionSquareUrl != null || editorial?.motionVideoUrl != null
             if (!appleMotion && local.motionUrl == null) findCanvasMotion()
             val look = ArtistBannerLook(
-                hasStill = editorial?.previewFrameUrl != null || local.bannerUrl != null,
+                // a saved banner that is the same picture as the photo is no separate still, so the round photo stays hidden like online
+                hasStill = editorial?.previewFrameUrl != null || (local.bannerUrl != null && !local.bannerMatchesPhoto),
                 hasMotion = appleMotion || local.motionUrl != null || _canvasMotion.value != null,
             )
             ArtistPageCache.putBannerLook(artistId, look)

@@ -2281,10 +2281,8 @@ private fun CoverCanvasLayer(
         val artistStr = trackInfo.artist
         if (!canvasEnabled || mediaId.isBlank() || titleStr.isBlank() || artistStr.isBlank()) return@LaunchedEffect
 
-        val connectivityManager = context.getSystemService<android.net.ConnectivityManager>()
-        if (canvasWifiOnly && connectivityManager?.isActiveNetworkMetered == true) return@LaunchedEffect
-        // data saver keeps the cover still, a canvas is a video loop
-        if (com.mochyy.mochymusic.utils.DataSaver.isActive(context)) return@LaunchedEffect
+        // Wi-Fi only and data saver hold the cover still online; offline the saved canvas still plays
+        if (canvasBlockedByNetwork(context, canvasWifiOnly)) return@LaunchedEffect
 
         val cached = CanvasArtworkPlaybackCache.get(mediaId)
         if (cached != null) {

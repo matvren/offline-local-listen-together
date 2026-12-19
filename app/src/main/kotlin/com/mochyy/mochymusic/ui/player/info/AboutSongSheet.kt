@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -43,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -58,6 +60,9 @@ import com.mochyy.mochymusic.models.MediaMetadata
 import com.mochyy.mochymusic.ui.player.menu.LocalMenuSheetStack
 import com.mochyy.mochymusic.ui.player.menu.MenuRowSurface
 import com.mochyy.mochymusic.ui.player.menu.MenuSheetSurface
+import com.mochyy.mochymusic.playback.ArtistAssets
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import com.mochyy.mochymusic.ui.player.menu.SongHeader
 import com.mochyy.mochymusic.ui.player.menu.rememberMenuSheetStack
 import com.mochyy.mochymusic.ui.screens.setup.onboarding.ProviderSquircle
@@ -290,6 +295,7 @@ private fun pageFor(about: SongAbout, source: AboutSource): String? = when (sour
 
 @Composable
 private fun ArtistRow(artists: List<AboutArtist>, onOpenArtist: (String) -> Unit) = BoxWithConstraints(Modifier.fillMaxWidth()) {
+    val context = LocalContext.current
     // about three across on a phone, a little bigger on a tablet, never so big a name has no room
     val circle = ((maxWidth - ArtistGap * 2) / 2.9f).coerceIn(80.dp, 128.dp)
     Row(
@@ -297,6 +303,13 @@ private fun ArtistRow(artists: List<AboutArtist>, onOpenArtist: (String) -> Unit
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
     ) {
         artists.forEach { artist ->
+            // the photo saved with a downloaded song shows offline too
+            val localPhoto by produceState<String?>(initialValue = null, artist.name) {
+                value = withContext(Dispatchers.IO) {
+                    runCatching { ArtistAssets.local(context.applicationContext, artist.name).photoUrl }.getOrNull()
+                }
+            }
+            val imageUrl = localPhoto ?: artist.imageUrl
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier
@@ -317,9 +330,9 @@ private fun ArtistRow(artists: List<AboutArtist>, onOpenArtist: (String) -> Unit
                         tint = Color.White.copy(alpha = 0.3f),
                         modifier = Modifier.size(36.dp),
                     )
-                    if (artist.imageUrl != null) {
+                    if (imageUrl != null) {
                         AsyncImage(
-                            model = artist.imageUrl,
+                            model = imageUrl,
                             contentDescription = artist.name,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.size(circle),
