@@ -548,21 +548,21 @@ private fun PlayerSheet(
             onOpenArtist = { artistId ->
                 navScope.launch {
                     state.collapseSoft()
-                    withFrameNanos { }
+                    androidx.compose.runtime.withFrameNanos { }
                     navController.navigate("artist/$artistId")
                 }
             },
             onOpenAlbum = { albumId ->
                 navScope.launch {
                     state.collapseSoft()
-                    withFrameNanos { }
+                    androidx.compose.runtime.withFrameNanos { }
                     navController.navigate("album/$albumId")
                 }
             },
             onOpenRoute = { route ->
                 navScope.launch {
                     state.collapseSoft()
-                    withFrameNanos { }
+                    androidx.compose.runtime.withFrameNanos { }
                     navController.navigate(route)
                 }
             },
@@ -1871,7 +1871,7 @@ private fun PlayerSheet(
                     navScope.launch {
                         state.collapseSoft()
                         showSongDetails = false
-                        withFrameNanos { }
+                        androidx.compose.runtime.withFrameNanos { }
                         navController.navigate("artist/$artistId")
                     }
                 },
@@ -1879,7 +1879,7 @@ private fun PlayerSheet(
                     navScope.launch {
                         state.collapseSoft()
                         showSongDetails = false
-                        withFrameNanos { }
+                        androidx.compose.runtime.withFrameNanos { }
                         navController.navigate("album/$albumId")
                     }
                 },
@@ -1899,7 +1899,7 @@ private fun PlayerSheet(
                 onOpenRoute = { route ->
                     navScope.launch {
                         state.collapseSoft()
-                        withFrameNanos { }
+                        androidx.compose.runtime.withFrameNanos { }
                         navController.navigate(route)
                     }
                 },
