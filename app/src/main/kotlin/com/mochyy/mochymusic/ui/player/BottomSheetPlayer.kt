@@ -545,16 +545,16 @@ private fun PlayerSheet(
             onLyrics = { styleLyricsOpen = true },
             onExitVideoMode = { exitVideoMode.value() },
             onOpenArtist = { artistId ->
-                navController.navigate("artist/$artistId")
                 state.collapseSoft()
+                navController.navigate("artist/$artistId")
             },
             onOpenAlbum = { albumId ->
-                navController.navigate("album/$albumId")
                 state.collapseSoft()
+                navController.navigate("album/$albumId")
             },
             onOpenRoute = { route ->
-                navController.navigate(route)
                 state.collapseSoft()
+                navController.navigate(route)
             },
             onClose = { state.collapseSoft() },
             onQueue = { styleQueueOpen = true },
@@ -1840,6 +1840,10 @@ private fun PlayerSheet(
             onDispose { state.backInterceptor = null }
         }
         PageBackHandler(state, pageOpen = { transition.page != PlayerPage.NONE }) { transition.close() }
+        // system back should leave the open player too; the sheet's own handler only covers the expanded case on some phones
+        androidx.activity.compose.BackHandler(enabled = state.isExpandedOrExpanding) {
+            if (state.backInterceptor?.invoke() != true) state.collapseSoft()
+        }
 
         // the sheets' flags read in a scope of their own, so opening one doesn't recompose the whole player under it
         com.mochyy.mochymusic.ui.utils.OwnScope {
@@ -1854,14 +1858,14 @@ private fun PlayerSheet(
             com.mochyy.mochymusic.ui.player.menu.SongDetailsSheet(
                 onDismiss = { showSongDetails = false },
                 onOpenArtist = { artistId ->
+                    state.collapseSoft()
                     showSongDetails = false
                     navController.navigate("artist/$artistId")
-                    state.collapseSoft()
                 },
                 onOpenAlbum = { albumId ->
+                    state.collapseSoft()
                     showSongDetails = false
                     navController.navigate("album/$albumId")
-                    state.collapseSoft()
                 },
             )
         }
@@ -1877,8 +1881,8 @@ private fun PlayerSheet(
                 onEqualizer = openEqualizer,
                 onSongDetails = { showSongDetails = true },
                 onOpenRoute = { route ->
-                    navController.navigate(route)
                     state.collapseSoft()
+                    navController.navigate(route)
                 },
                 onDismiss = {
                     showActionMenu = false

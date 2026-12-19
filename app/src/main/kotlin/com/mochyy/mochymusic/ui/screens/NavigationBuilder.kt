@@ -134,11 +134,7 @@ private fun String?.opensFromCover(): Boolean = this != null && CoverRoutes.any 
 private val CoverFallbackCloseEasing = androidx.compose.animation.core.CubicBezierEasing(0.22f, 0f, 0f, 1f)
 
 private fun coverFallbackPopExit(): ExitTransition =
-    scaleOut(
-        animationSpec = tween(340, easing = CoverFallbackCloseEasing),
-        targetScale = 0.86f,
-        transformOrigin = TransformOrigin(0.5f, 0.22f),
-    ) + fadeOut(tween(240, easing = CoverFallbackCloseEasing))
+    fadeOut(tween(240, easing = CoverFallbackCloseEasing))
 
 // home moves on the card's clocks, the open spring going out and the close ease coming back, the tiny threshold keeps the spring from snapping the last 1% of the scale at the end
 private val HomeRecedeSpring = spring(
@@ -217,6 +213,7 @@ private fun NavGraphBuilder.coverSourceComposable(
     arguments = arguments,
     exitTransition = { libraryExitTo(initialState.id, targetState.destination.route) },
     popEnterTransition = { coverReturnFrom(targetState.id, initialState.destination.route) },
+    popExitTransition = { fadeOut(tween(240)) },
 ) { entry ->
     CompositionLocalProvider(LocalNavAnimatedContentScope provides this) {
         content(entry)
