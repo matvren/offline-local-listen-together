@@ -207,8 +207,13 @@ fun ArtistScreen(
     val name = header?.name ?: page?.artist?.title ?: libraryArtist?.artist?.name.orEmpty()
     val photo = page?.artist?.thumbnail ?: libraryArtist?.artist?.thumbnailUrl
     val appleStill = apple?.previewFrameUrl?.let { appleArtworkUrl(it, 1200, 1200) }
-    // the banner's still: Apple's frame or the downloaded copy saved on this phone
-    val bannerStill = appleStill ?: header?.bannerUrl
+    // the downloaded copy saved on this phone wins over Apple's link, which cannot load offline
+    val savedBanner = header?.bannerUrl?.takeIf { it.startsWith("file:") }
+    // the banner's still: the downloaded copy, Apple's frame, or whatever the header picked
+    val bannerStill = savedBanner ?: appleStill ?: header?.bannerUrl
+    // the picture under the banner is the saved photo when there is one, so the banner still shows offline
+    val savedPhoto = header?.avatarUrl?.takeIf { it.startsWith("file:") }
+    val bannerPhoto = savedPhoto ?: photo?.resize(800, 800)
     val shelves = remember(page) { page?.let { ArtistShelves(it.sections) } }
     val showsBio by viewModel.showsBio.collectAsState()
     val bio = if (!showsBio) null else page?.description?.takeIf { it.isNotBlank() } ?: apple?.bio?.takeIf { it.isNotBlank() }
@@ -350,7 +355,7 @@ fun ArtistScreen(
                 .glassRoot(glassState, isActive = { morph.value > 0.01f })
         ) {
             ArtistBanner(
-                photoUrl = photo?.resize(800, 800),
+                photoUrl = bannerPhoto,
                 stillUrl = bannerStill,
                 motionUrl = header?.motionUrl?.takeIf { opened && showBackgroundVideo },
                 playMotion = { opened && atRest && !obscured.value },

@@ -403,10 +403,28 @@ object ArtistAssets {
         )
     }
 
+    // the result for each pair of files, so scrolling or re-opening a page doesn't decode the pictures again
+    private val matchCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
     // compares small center-cropped copies, so the same picture saved at another size or quality still matches
-    private fun samePicture(first: File, second: File): Boolean = runCatching {
-        val a = smallPixels(first) ?: return@runCatching false
-        val b = smallPixels(second) ?: return@runCatching false
+    private fun samePicture(first: File, second: File): Boolean {
+        val cacheKey = "${first.absolutePath}:${first.lastModified()}:${first.length()}|${second.absolutePath}:${second.lastModified()}:${second.length()}"
+        matchCache[cacheKey]?.let { return it }
+        val result = runCatching { comparePictures(first, second) }.getOrDefault(false)
+        if (matchCache.size > 512) matchCache.clear()
+        matchCache[cacheKey] = result
+        return result
+    }
+
+    private fun comparePictures(first: File, second: File): Boolean {
+        val a = smallPixels(first) ?: return false
+        val b = smallPixels(second) ?: return false
+        if (pixelDiff(a, b) < 18.0) return true
+        // averaged blocks ignore small compression and crop differences, an artist's photo reused as a banner still counts as the same picture
+        return blockDiff(a, b) < 12.0
+    }
+
+    private fun pixelDiff(a: IntArray, b: IntArray): Double {
         var diff = 0L
         for (i in a.indices) {
             val x = a[i]
@@ -415,8 +433,35 @@ object ArtistAssets {
             diff += kotlin.math.abs(((x shr 8) and 0xFF) - ((y shr 8) and 0xFF))
             diff += kotlin.math.abs((x and 0xFF) - (y and 0xFF))
         }
-        diff.toDouble() / (a.size * 3) < 12.0
-    }.getOrDefault(false)
+        return diff.toDouble() / (a.size * 3)
+    }
+
+    // 8x8 blocks, each the average of a 2x2 group of the 16x16 samples
+    private fun blockDiff(a: IntArray, b: IntArray): Double {
+        var diff = 0L
+        for (by in 0 until 8) for (bx in 0 until 8) {
+            var ar = 0
+            var ag = 0
+            var ab = 0
+            var br = 0
+            var bg = 0
+            var bb = 0
+            for (dy in 0 until 2) for (dx in 0 until 2) {
+                val x = a[(by * 2 + dy) * 16 + bx * 2 + dx]
+                val y = b[(by * 2 + dy) * 16 + bx * 2 + dx]
+                ar += (x shr 16) and 0xFF
+                ag += (x shr 8) and 0xFF
+                ab += x and 0xFF
+                br += (y shr 16) and 0xFF
+                bg += (y shr 8) and 0xFF
+                bb += y and 0xFF
+            }
+            diff += kotlin.math.abs(ar - br)
+            diff += kotlin.math.abs(ag - bg)
+            diff += kotlin.math.abs(ab - bb)
+        }
+        return diff / (64.0 * 4.0 * 3.0)
+    }
 
     private fun smallPixels(file: File): IntArray? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }

@@ -147,38 +147,45 @@ private fun cacheFetch(source: CacheDataSource, url: String, maxBytes: Long, col
 private fun resolveMediaUrl(base: String, part: String): String? =
     base.toHttpUrlOrNull()?.resolve(part)?.toString()
 
-// an HLS canvas is the playlist plus every segment; caching only the playlist left the video missing offline
-private fun cacheHls(source: CacheDataSource, url: String): Boolean {
-    val playlist = cacheFetch(source, url, 4L * 1024 * 1024, collect = true)?.bytes?.toString(Charsets.UTF_8) ?: return false
-    var mediaUrl = url
-    var media = playlist
-    if ("#EXT-X-STREAM-INF" in media) {
-        val variant = media.lineSequence().map { it.trim() }
-            .filter { it.isNotEmpty() && !it.startsWith("#") }.firstOrNull() ?: return false
-        val variantUrl = resolveMediaUrl(mediaUrl, variant) ?: return false
-        mediaUrl = variantUrl
-        media = cacheFetch(source, variantUrl, 4L * 1024 * 1024, collect = true)?.bytes?.toString(Charsets.UTF_8) ?: return false
+// an HLS canvas is the playlist plus every segment; caching only the first quality's segments left the video missing offline when the player chose another quality
+private fun cacheHls(source: CacheDataSource, url: String): Boolean =
+    cacheHlsPlaylist(source, url, 0, longArrayOf(250L * 1024 * 1024))
+
+private fun cacheHlsPlaylist(source: CacheDataSource, url: String, depth: Int, budget: LongArray): Boolean {
+    if (depth > 3 || budget[0] <= 0L) return false
+    val playlistBytes = cacheFetch(source, url, minOf(budget[0], 4L * 1024 * 1024), collect = true)?.bytes ?: return false
+    budget[0] -= playlistBytes.size
+    val playlist = playlistBytes.toString(Charsets.UTF_8)
+    val lines = playlist.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+    // a master playlist lists several qualities: cache all of them so the player finds the one it picks offline
+    if (lines.any { it.startsWith("#EXT-X-STREAM-INF") }) {
+        val variants = lines.filter { !it.startsWith("#") }
+            .mapNotNull { resolveMediaUrl(url, it) }
+            .distinct()
+        if (variants.isEmpty()) return false
+        var any = false
+        for (variant in variants) {
+            if (cacheHlsPlaylist(source, variant, depth + 1, budget)) any = true
+        }
+        return any
     }
-    var total = 0L
-    val maxBytes = 250L * 1024 * 1024
     var segments = 0
     var hasInit = false
-    for (line in media.lineSequence().map { it.trim() }) {
-        if (line.isEmpty()) continue
+    for (line in lines) {
         if (line.startsWith("#")) {
             if (line.startsWith("#EXT-X-MAP") || line.startsWith("#EXT-X-KEY")) {
-                val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.let { resolveMediaUrl(mediaUrl, it) }
+                val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.let { resolveMediaUrl(url, it) }
                 if (uri != null) {
-                    val fetched = cacheFetch(source, uri, maxBytes - total, collect = false) ?: return false
-                    total += fetched.size
+                    val fetched = cacheFetch(source, uri, budget[0], collect = false) ?: return false
+                    budget[0] -= fetched.size
                     hasInit = true
                 }
             }
             continue
         }
-        val segUrl = resolveMediaUrl(mediaUrl, line) ?: continue
-        val fetched = cacheFetch(source, segUrl, maxBytes - total, collect = false) ?: return false
-        total += fetched.size
+        val segUrl = resolveMediaUrl(url, line) ?: continue
+        val fetched = cacheFetch(source, segUrl, budget[0], collect = false) ?: return false
+        budget[0] -= fetched.size
         segments++
     }
     return segments > 0 || hasInit

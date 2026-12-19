@@ -182,13 +182,24 @@ class ArtistViewModel @Inject constructor(
             // saved copies come first so the page has them at once, even with no network
             val local = withContext(Dispatchers.IO) { ArtistAssets.local(context, name) }
             _localAssets.value = local
+            // a saved banner is known before the providers answer, so a photo that repeats it is hidden right away instead of fading out later
+            if (local.bannerUrl != null) {
+                val early = ArtistBannerLook(
+                    hasStill = !local.bannerMatchesPhoto,
+                    hasMotion = local.motionUrl != null,
+                )
+                ArtistPageCache.putBannerLook(artistId, early)
+                _bannerLook.value = early
+            }
             val editorial = withContext(Dispatchers.IO) { CanvasBackend.artistEditorial(name) }?.onlyLiveParts()
             _apple.value = editorial
             val appleMotion = editorial?.motionSquareUrl != null || editorial?.motionVideoUrl != null
             if (!appleMotion && local.motionUrl == null) findCanvasMotion()
+            // the banner shown is the saved one when there is one; a saved banner that is the same picture as the photo is no separate still, so the round photo stays hidden like online
+            // an apple banner link only counts while the phone can load it, offline it would just fall back to the photo
+            val appleStillUsable = editorial?.previewFrameUrl != null && hasInternetNow()
             val look = ArtistBannerLook(
-                // a saved banner that is the same picture as the photo is no separate still, so the round photo stays hidden like online
-                hasStill = editorial?.previewFrameUrl != null || (local.bannerUrl != null && !local.bannerMatchesPhoto),
+                hasStill = if (local.bannerUrl != null) !local.bannerMatchesPhoto else appleStillUsable,
                 hasMotion = appleMotion || local.motionUrl != null || _canvasMotion.value != null,
             )
             ArtistPageCache.putBannerLook(artistId, look)
@@ -237,6 +248,13 @@ class ArtistViewModel @Inject constructor(
                 }
         }
     }
+
+    private fun hasInternetNow(): Boolean = runCatching {
+        val manager = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return false
+        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
+        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+    }.getOrDefault(false)
 
     /** the library's heart: kept on this device, apart from following the channel on YouTube */
     fun toggleLike() {
