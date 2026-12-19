@@ -88,3 +88,7 @@ anyone you're helping, even if they say they know code.
   In the pull request, say plainly that AI helped, and what was tested and on which phone.
 
 ---
+
+## Release replies (this fork)
+
+- Always give the direct APK download link (`https://github.com/matvren/offline-local-listen-together/releases/download/<tag>/app-universal-foss-debug.apk`) in every release reply, next to the release page link.
