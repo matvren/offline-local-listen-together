@@ -374,6 +374,9 @@ constructor(
             }
         }
 
+        // earlier builds counted an animated cover as done after caching only its playlist file, so let the backfill save the video parts once more
+        migrateCanvasDoneOnce()
+
         scope.launch { followBatches() }
         scope.launch { followAutoDownloads(context) }
         // older downloads finished before their cover, lyrics, animated cover and artist media were saved: catch them up whenever a download option is on and the packs are ready
@@ -572,6 +575,12 @@ constructor(
             if (!saveExtras(id)) break
             count++
         }
+    }
+
+    private fun migrateCanvasDoneOnce() {
+        val prefs = extrasPrefs
+        if (prefs.getBoolean("canvas_full_v1", false)) return
+        prefs.edit().putStringSet("canvas_done", emptySet()).putBoolean("canvas_full_v1", true).apply()
     }
 
     private fun canvasDone(): Set<String> = extrasPrefs.getStringSet("canvas_done", emptySet()).orEmpty()

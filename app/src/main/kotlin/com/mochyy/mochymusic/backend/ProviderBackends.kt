@@ -16,12 +16,20 @@ import com.mochyy.mochymusic.module.catalog.SongDetailBundle
 import com.mochyy.mochymusic.utils.OfflineMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
+
+/** an artist photo lookup: [answered] is true when at least one provider gave an answer, false when every provider failed or timed out */
+data class ArtistImageLookup(val url: String?, val answered: Boolean)
+
+/** an artist editorial lookup: [answered] is true when a provider gave an answer (even an empty one), false when every provider failed or timed out */
+data class EditorialLookup(val editorial: com.mochyy.mochymusic.module.catalog.ArtistEditorial?, val answered: Boolean)
 
 /** routes track cover search and artist profile image lookups exclusively to active CoverModule providers */
 object CoverBackend {
@@ -57,20 +65,32 @@ object CoverBackend {
         }.distinctBy { it.url }
     }
 
-    suspend fun resolveArtistImage(artistName: String, artistId: String? = null): String? = withContext(Dispatchers.IO) {
+    suspend fun resolveArtistImage(artistName: String, artistId: String? = null): String? = lookupArtistImage(artistName, artistId).url
+
+    /** like [resolveArtistImage], but says whether any provider actually answered so a network failure is not taken as "no photo exists" */
+    suspend fun lookupArtistImage(artistName: String, artistId: String? = null): ArtistImageLookup = withContext(Dispatchers.IO) {
         val providers = artistProviders
-        if (OfflineMode.isOn || providers.isEmpty() || artistName.isBlank()) return@withContext null
+        if (OfflineMode.isOn || providers.isEmpty() || artistName.isBlank()) return@withContext ArtistImageLookup(null, false)
+        var answered = false
         for (provider in providers) {
-            val found = runCatching {
-                withTimeoutOrNull(10_000L) { provider.resolveArtistImage(artistName, artistId) }
-            }.onFailure {
-                if (it is CancellationException) throw it
-                Timber.tag("CoverBackend").w(it, "Artist image provider %s failed", provider.info.id)
-            }.getOrNull()
+            var failed = false
+            val found = try {
+                withTimeout(10_000L) { provider.resolveArtistImage(artistName, artistId) }
+            } catch (e: TimeoutCancellationException) {
+                failed = true
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed = true
+                Timber.tag("CoverBackend").w(e, "Artist image provider %s failed", provider.info.id)
+                null
+            }
             ProviderStats.record(Slot.ArtistPhoto, provider.info.id, !found.isNullOrBlank())
-            if (!found.isNullOrBlank()) return@withContext found
+            if (!found.isNullOrBlank()) return@withContext ArtistImageLookup(found, true)
+            if (!failed) answered = true
         }
-        null
+        ArtistImageLookup(null, answered)
     }
 }
 
@@ -120,29 +140,41 @@ object CanvasBackend {
     @Synchronized
     fun cachedEditorial(artistName: String): ArtistEditorial? = editorialCache[artistName.trim().lowercase()]
 
-    suspend fun artistEditorial(artistName: String): ArtistEditorial? = withContext(Dispatchers.IO) {
+    suspend fun artistEditorial(artistName: String): ArtistEditorial? = lookupArtistEditorial(artistName).editorial
+
+    /** like [artistEditorial], but says whether any provider actually answered so a network failure is not taken as "this artist has no media" */
+    suspend fun lookupArtistEditorial(artistName: String): EditorialLookup = withContext(Dispatchers.IO) {
         val key = artistName.trim().lowercase()
-        if (key.isEmpty()) return@withContext null
+        if (key.isEmpty()) return@withContext EditorialLookup(null, false)
         val providers = artistProviders
-        if (providers.isEmpty()) return@withContext null
-        cachedEditorial(key)?.let { return@withContext it }
-        if (OfflineMode.isOn) return@withContext null
+        if (providers.isEmpty()) return@withContext EditorialLookup(null, false)
+        cachedEditorial(key)?.let { return@withContext EditorialLookup(it, true) }
+        if (OfflineMode.isOn) return@withContext EditorialLookup(null, false)
+        var answered = false
         for (provider in providers) {
-            val found = runCatching {
-                withTimeoutOrNull(12_000L) { provider.artistEditorial(artistName) }
-            }.onFailure {
-                if (it is CancellationException) throw it
-                Timber.tag("CanvasBackend").w(it, "Artist editorial provider %s failed", provider.info.id)
-            }.getOrNull()
+            var failed = false
+            val found = try {
+                withTimeout(12_000L) { provider.artistEditorial(artistName) }
+            } catch (e: TimeoutCancellationException) {
+                failed = true
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed = true
+                Timber.tag("CanvasBackend").w(e, "Artist editorial provider %s failed", provider.info.id)
+                null
+            }
             if (found != null) {
                 synchronized(this@CanvasBackend) {
                     editorialCache[key] = found
                     if (editorialCache.size > 64) editorialCache.remove(editorialCache.keys.first())
                 }
-                return@withContext found
+                return@withContext EditorialLookup(found, true)
             }
+            if (!failed) answered = true
         }
-        null
+        EditorialLookup(null, answered)
     }
 
     suspend fun artistVideoCanvas(track: TrackQuery): CanvasArtwork? = withContext(Dispatchers.IO) {

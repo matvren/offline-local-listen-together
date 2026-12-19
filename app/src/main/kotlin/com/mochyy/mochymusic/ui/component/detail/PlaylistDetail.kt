@@ -1477,7 +1477,7 @@ private fun CreatorAvatar(creator: CreatorUi, size: Dp, modifier: Modifier = Mod
         artistId = creator.artistId.takeIf { creator.avatarUrl == null },
         artistName = creator.name,
     )
-    val url = creator.avatarUrl ?: looked.value
+    val url = looked.value ?: creator.avatarUrl
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
@@ -1845,7 +1845,8 @@ fun FeaturedArtistsRow(
         ) {
             items(items = artists, key = { it.id }) { artist ->
                 val looked = rememberArtistThumbnail(artist.id.takeIf { artist.thumbnailUrl == null }, artist.name)
-                val thumbnail = artist.thumbnailUrl ?: looked.value
+                // the photo saved with the download comes first so the row is not grey offline
+                val thumbnail = looked.value ?: artist.thumbnailUrl
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier
@@ -1895,12 +1896,21 @@ fun FeaturedArtistsRow(
 // artist photos already found this session, so re-opening a playlist doesn't hit the network again
 private val artistThumbnailCache = ConcurrentHashMap<String, String>()
 
-/** an artist's photo: memory, then the database, then YouTube (and remembered in the database) */
+/** an artist's photo: the copy saved with a download, then memory, then the database, then YouTube (and remembered in the database) */
 @Composable
 fun rememberArtistThumbnail(artistId: String?, artistName: String): State<String?> {
     val database = LocalDatabase.current
-    val state = remember(artistId) { mutableStateOf(artistId?.let { artistThumbnailCache[it] }) }
-    LaunchedEffect(artistId) {
+    val context = LocalContext.current
+    val state = remember(artistId, artistName) { mutableStateOf(artistId?.let { artistThumbnailCache[it] }) }
+    LaunchedEffect(artistId, artistName) {
+        // the saved photo of a downloaded song's artist shows offline too, even when there is no url from the database
+        val local = withContext(Dispatchers.IO) {
+            runCatching { com.mochyy.mochymusic.playback.ArtistAssets.local(context, artistName).photoUrl }.getOrNull()
+        }
+        if (local != null) {
+            state.value = local
+            return@LaunchedEffect
+        }
         val id = artistId ?: return@LaunchedEffect
         if (state.value != null) return@LaunchedEffect
         val url = withContext(Dispatchers.IO) {

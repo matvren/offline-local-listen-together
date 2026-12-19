@@ -57,6 +57,7 @@ object ArtistAssets {
     private const val MaxImageBytes = 25L * 1024 * 1024
     private const val MaxMotionBytes = 100L * 1024 * 1024
     private const val LOGO_ASPECT = "logo.aspect"
+    private const val MIGRATED = "retry_v2"
 
     private val client: OkHttpClient by lazy {
         AppProxy.sharedClient.newBuilder()
@@ -68,6 +69,13 @@ object ArtistAssets {
 
     private fun prefs(context: Context): SharedPreferences =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    // older builds marked failed lookups as tried; clear those once so every artist gets a fresh try
+    private fun ensureMigrated(context: Context) {
+        val store = prefs(context)
+        if (store.getBoolean(MIGRATED, false)) return
+        store.edit().putStringSet(ATTEMPTED, emptySet()).putBoolean(MIGRATED, true).apply()
+    }
 
     private fun artistFolder(context: Context, key: String) = File(root(context), key)
 
@@ -93,6 +101,7 @@ object ArtistAssets {
 
     /** true when an artist still misses an enabled asset that has not been asked about yet */
     suspend fun hasPending(context: Context, song: Song): Boolean = withContext(Dispatchers.IO) {
+        ensureMigrated(context)
         val data = context.dataStore.data.first()
         val wantPhoto = data[DownloadArtistPhotosKey] ?: false
         val wantBanner = data[DownloadArtistBannersKey] ?: false
@@ -117,6 +126,7 @@ object ArtistAssets {
 
     /** saves every enabled artist asset for each artist on the song; missing sources are skipped and asked again later */
     suspend fun saveForSong(context: Context, song: Song) = withContext(Dispatchers.IO) {
+        ensureMigrated(context)
         val prefsData = context.dataStore.data.first()
         val wantPhoto = prefsData[DownloadArtistPhotosKey] ?: false
         val wantBanner = prefsData[DownloadArtistBannersKey] ?: false
@@ -133,9 +143,14 @@ object ArtistAssets {
             val folder = artistFolder(context, key)
 
             if (wantPhoto && !hasSaved(folder, ArtistAssetKind.PHOTO) && attemptedKey(ArtistAssetKind.PHOTO, key) !in tried) {
-                val url = resolvePhoto(name, artist.id)
-                // a missing url or a failed save can be a passing network problem, so leave it unmarked to retry later
-                if (url != null && saveImage(url, File(folder, ArtistAssetKind.PHOTO.fileName), MaxImageBytes)) {
+                val (url, answered) = resolvePhoto(name, artist.id)
+                if (url != null) {
+                    if (saveImage(url, File(folder, ArtistAssetKind.PHOTO.fileName), MaxImageBytes)) {
+                        markAttempted(store, ArtistAssetKind.PHOTO, key)
+                        tried += attemptedKey(ArtistAssetKind.PHOTO, key)
+                    }
+                } else if (answered) {
+                    // the providers answered and had no photo for this artist
                     markAttempted(store, ArtistAssetKind.PHOTO, key)
                     tried += attemptedKey(ArtistAssetKind.PHOTO, key)
                 }
@@ -152,11 +167,20 @@ object ArtistAssets {
             }
             if (pendingKinds.isEmpty()) continue
             if (CanvasBackend.providers.isEmpty()) continue
-            val editorial = runCatching {
-                withTimeoutOrNull(20_000L) { CanvasBackend.artistEditorial(name) }
-            }.getOrNull()
-            // no answer (offline, timeout or providers not loaded yet) must not stick, so the backfill tries again later
-            if (editorial == null) continue
+            val lookup = runCatching {
+                withTimeoutOrNull(25_000L) { CanvasBackend.lookupArtistEditorial(name) }
+            }.getOrNull() ?: continue
+            val editorial = lookup.editorial
+            if (editorial == null) {
+                // all providers failed or timed out: leave it unmarked so the backfill tries again later
+                if (lookup.answered) {
+                    pendingKinds.forEach { kind ->
+                        markAttempted(store, kind, key)
+                        tried += attemptedKey(kind, key)
+                    }
+                }
+                continue
+            }
             if (ArtistAssetKind.BANNER in pendingKinds) {
                 val raw = editorial.previewFrameUrl ?: editorial.bannerUrl
                 if (raw == null) {
@@ -199,18 +223,25 @@ object ArtistAssets {
     private fun appleArtUrl(url: String, width: Int, height: Int, format: String): String =
         if ("{w}" in url) appleArtworkUrl(url, width, height, format) else url
 
-    private suspend fun resolvePhoto(name: String, artistId: String?): String? {
+    /** returns the photo url and whether the providers really answered (so a failed lookup is not marked as no photo) */
+    private suspend fun resolvePhoto(name: String, artistId: String?): Pair<String?, Boolean> {
         val cover = runCatching {
-            withTimeoutOrNull(12_000L) { CoverBackend.resolveArtistImage(name, artistId) }
+            withTimeoutOrNull(15_000L) { CoverBackend.lookupArtistImage(name, artistId) }
         }.getOrNull()
-        if (!cover.isNullOrBlank()) return cover
-        return runCatching {
-            withTimeoutOrNull(10_000L) {
-                val id = CatalogBackend.search(name, SearchFilter.FILTER_ARTIST).getOrNull()
-                    ?.items?.filterIsInstance<ArtistItem>()?.firstOrNull()?.id ?: return@withTimeoutOrNull null
-                CatalogBackend.artist(id).getOrNull()?.artist?.thumbnail?.takeIf { it.isNotBlank() }
+        val coverUrl = cover?.url
+        if (!coverUrl.isNullOrBlank()) return coverUrl to true
+        val coverAnswered = cover?.answered == true
+        val catalog = runCatching {
+            withTimeoutOrNull(12_000L) {
+                val search = CatalogBackend.search(name, SearchFilter.FILTER_ARTIST).getOrNull() ?: return@withTimeoutOrNull null
+                val id = search.items.filterIsInstance<ArtistItem>().firstOrNull()?.id ?: return@withTimeoutOrNull (null to search.items.isNotEmpty())
+                val thumbnail = CatalogBackend.artist(id).getOrNull()?.artist?.thumbnail?.takeIf { it.isNotBlank() }
+                thumbnail to true
             }
         }.getOrNull()
+        val catalogUrl = catalog?.first
+        if (!catalogUrl.isNullOrBlank()) return catalogUrl to true
+        return null to (coverAnswered || catalog?.second == true)
     }
 
     private fun saveImage(url: String, target: File, maxBytes: Long): Boolean = runCatching {
