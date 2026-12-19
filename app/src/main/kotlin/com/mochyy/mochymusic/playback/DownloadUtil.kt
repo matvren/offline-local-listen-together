@@ -143,6 +143,11 @@ constructor(
     val batch: StateFlow<TransferBatch> = _batch.asStateFlow()
 
     // straight from the network and never through the player's cache, the cached stream is often another format than the download asks for and gluing the two made a song that played a few seconds then went silent
+    // declared before init so the startup canvas migration can read them before the rest of the class is built
+    private val extrasPrefs by lazy { appContext.getSharedPreferences("download_extras", Context.MODE_PRIVATE) }
+
+    private val backfillLock = Mutex()
+
     private val dataSourceFactory =
         ResolvingDataSource.Factory(
             com.mochyy.mochymusic.link.LanHttpDataSource.Factory(
@@ -516,16 +521,12 @@ constructor(
         }.getOrDefault(false)
     }
 
-    private val extrasPrefs by lazy { appContext.getSharedPreferences("download_extras", Context.MODE_PRIVATE) }
-
     private fun extrasDone(): Set<String> = extrasPrefs.getStringSet("done", emptySet()).orEmpty()
 
     private fun markExtrasDone(songId: String) {
         val done = extrasDone() + songId
         extrasPrefs.edit().putStringSet("done", done).apply()
     }
-
-    private val backfillLock = Mutex()
 
     // watches the download options and the provider packs; every time they are on and ready, old downloads are caught up
     private suspend fun followDownloadOptionBackfills() {
