@@ -477,7 +477,11 @@ class PlayerConnection(
     val shuffleModeEnabled = MutableStateFlow(false)
     val repeatMode = MutableStateFlow(REPEAT_MODE_OFF)
 
-    val canSkipPrevious = MutableStateFlow(true)
+    private val playerCanSkipPrevious = MutableStateFlow(true)
+    // a listener in a room follows the host, so the previous button is grey and does nothing for them
+    val canSkipPrevious: StateFlow<Boolean> =
+        combine(playerCanSkipPrevious, service.roomGuestMode) { can, guest -> can && !guest }
+            .stateIn(scope, SharingStarted.Eagerly, true)
     val canSkipNext = MutableStateFlow(true)
 
     val error = MutableStateFlow<PlaybackException?>(null)
@@ -606,7 +610,7 @@ class PlayerConnection(
         publishMetadata()
         shuffleModeEnabled.value = now.shuffle
         repeatMode.value = now.repeat
-        canSkipPrevious.value = now.song != null
+        playerCanSkipPrevious.value = now.song != null
         canSkipNext.value = now.upNext.isNotEmpty()
         queueSnapshot.value = steeredQueue(target, now)
         progressNudge.tryEmit(Unit)
@@ -1036,6 +1040,7 @@ class PlayerConnection(
 
     // a swipe back: always the song before, never a restart, faded or blended like a skip
     fun skipToPreviousSong() {
+        if (service.roomGuestMode.value) return
         steering()?.let { it.previous(); return }
         try {
             val castHandler = service.castConnectionHandler
@@ -1050,11 +1055,13 @@ class PlayerConnection(
     }
 
     fun seekToPrevious() {
+        if (service.roomGuestMode.value) return
         steering()?.let { it.previous(); return }
         seekToPreviousHere()
     }
 
     fun seekToPreviousHere() {
+        if (service.roomGuestMode.value) return
         try {
 
             val castHandler = service.castConnectionHandler
@@ -1220,14 +1227,14 @@ class PlayerConnection(
         if (!player.currentTimeline.isEmpty) {
             val window =
                 player.currentTimeline.getWindow(player.currentMediaItemIndex, Timeline.Window())
-            canSkipPrevious.value = player.isCommandAvailable(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
+            playerCanSkipPrevious.value = player.isCommandAvailable(COMMAND_SEEK_IN_CURRENT_MEDIA_ITEM) ||
                     !window.isLive ||
                     player.isCommandAvailable(COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM)
             canSkipNext.value = window.isLive &&
                     window.isDynamic ||
                     player.isCommandAvailable(COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)
         } else {
-            canSkipPrevious.value = false
+            playerCanSkipPrevious.value = false
             canSkipNext.value = false
         }
     }

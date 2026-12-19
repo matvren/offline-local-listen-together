@@ -57,6 +57,8 @@ class TransportTransitions(
         // false while casting or mid-crossmix: the buttons then act at once, as they always did
         fun canFade(): Boolean
         fun beatMsFor(mediaId: String?): Double?
+        // a listener in a room follows the host, so skipping back is off for them
+        fun canSkipPrevious(): Boolean = true
         // with "blend skips" on, the service plays the skip as a crossfade on a second player; false leaves it to the fade here
         fun blendSkip(previous: Boolean): Boolean = false
         // the same crossfade into a song picked from the queue
@@ -227,6 +229,7 @@ class TransportTransitions(
     }
 
     private fun skip(previous: Boolean) {
+        if (previous && !host.canSkipPrevious()) return
         val player = host.player
         // the two songs cross over on two players; the crossfade drives both volumes from here, so this fade lets go without touching them
         if (player.playWhenReady && phase != Phase.Pausing && host.blendSkip(previous)) {

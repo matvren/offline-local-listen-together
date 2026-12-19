@@ -6710,6 +6710,8 @@ class MusicService :
         override fun beatMsFor(mediaId: String?): Double? =
             mediaId?.let { crossmixAnalysisRepository.cached(it)?.bpm }?.takeIf { it in 40f..240f }?.let { 60_000.0 / it }
 
+        override fun canSkipPrevious(): Boolean = !roomGuestMode.value
+
         override fun blendSkip(previous: Boolean): Boolean = this@MusicService.blendSkip(previous)
 
         override fun blendJump(index: Int): Boolean = this@MusicService.blendJump(index)
