@@ -139,7 +139,7 @@ fun SearchScreen(
     val keyboardController = LocalSoftwareKeyboardController.current
     val playerConnection = LocalPlayerConnection.current
     val pauseSearchHistory by rememberPreference(PauseSearchHistoryKey, defaultValue = false)
-    val offlineMode by rememberPreference(com.mochyy.mochymusic.constants.OfflineModeKey, defaultValue = false)
+    val offlineMode by com.mochyy.mochymusic.utils.OfflineMode.isOnFlow.collectAsState()
     val catalogAvailable by com.mochyy.mochymusic.backend.CatalogBackend.isAvailable.collectAsState()
     // the app graph's search stack decides who search opens on; a sign in or out can change it too
     val routePlan by com.mochyy.mochymusic.modules.graph.AppRoutes.plan.collectAsState()
@@ -547,7 +547,7 @@ internal fun SearchActiveContent(
     val database = LocalDatabase.current
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val offlineMode by rememberPreference(com.mochyy.mochymusic.constants.OfflineModeKey, defaultValue = false)
+    val offlineMode by com.mochyy.mochymusic.utils.OfflineMode.isOnFlow.collectAsState()
     // offline the matches are library songs: they play from the phone, a youtube radio can't find their files and stopped at the first pause
     val playFromLibrary: (SongItem) -> Unit = { picked ->
         coroutineScope.launch {

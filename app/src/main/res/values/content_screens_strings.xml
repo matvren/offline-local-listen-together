@@ -62,6 +62,7 @@
     <string name="artist_saved_albums_of">Albums of %1$s you saved</string>
     <string name="artist_about">About %1$s</string>
     <string name="artist_load_failed">Couldn\'t load this artist. Tap to try again</string>
+    <string name="artist_no_downloaded_songs">No downloaded songs from this artist</string>
 
     <!-- Playlist Screens -->
     <string name="playlist_removed_song_from">Removed %1$s from %2$s</string>

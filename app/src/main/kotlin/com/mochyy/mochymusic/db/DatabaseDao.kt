@@ -332,6 +332,13 @@ interface DatabaseDao {
         previewSize: Int = 3,
     ): Flow<List<Song>>
 
+    // every downloaded song of an artist, newest download first, so the artist page still has music while offline
+    @Transaction
+    @Query(
+        "SELECT song.* FROM song_artist_map JOIN song ON song_artist_map.songId = song.id WHERE artistId = :artistId AND song.isDownloaded = 1 ORDER BY song.dateDownload DESC",
+    )
+    fun artistDownloadedSongs(artistId: String): Flow<List<Song>>
+
     @Transaction
     @Query(
         """

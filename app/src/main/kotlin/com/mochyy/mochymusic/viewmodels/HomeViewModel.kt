@@ -1023,7 +1023,7 @@ class HomeViewModel @Inject constructor(
         loadLocalDataPhase()
         isLoading.value = false
 
-        val offlineMode = context.dataStore.get(OfflineModeKey, false)
+        val offlineMode = com.mochyy.mochymusic.utils.OfflineMode.isOn
         val hasCatalog = CatalogBackend.isAvailable.value
         val activeService = ServiceHomeProvider.activeHomeModule()
         activeHomeServiceName.value = activeService?.info?.name
@@ -1227,7 +1227,7 @@ class HomeViewModel @Inject constructor(
             lastLoadAt = SystemClock.elapsedRealtime()
             artistPages.clear()
             loadLocalDataPhase()
-            if (context.dataStore.get(OfflineModeKey, false)) return
+            if (com.mochyy.mochymusic.utils.OfflineMode.isOn) return
             if (ServiceHomeProvider.isHomeActive()) {
                 loadServiceHomePhase()
                 return

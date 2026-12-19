@@ -79,7 +79,7 @@ fun SearchSidePane(
     val keyboard = LocalSoftwareKeyboardController.current
     val focusRequester = remember { FocusRequester() }
     val pauseSearchHistory by rememberPreference(PauseSearchHistoryKey, defaultValue = false)
-    val offlineMode by rememberPreference(OfflineModeKey, defaultValue = false)
+    val offlineMode by com.mochyy.mochymusic.utils.OfflineMode.isOnFlow.collectAsState()
     val catalogAvailable by com.mochyy.mochymusic.backend.CatalogBackend.isAvailable.collectAsState()
     val localOnlySearch = offlineMode || !catalogAvailable
     val profilePicStr by rememberPreference(ProfilePicUriKey, defaultValue = "")

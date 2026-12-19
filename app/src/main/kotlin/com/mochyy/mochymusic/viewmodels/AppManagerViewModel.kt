@@ -76,8 +76,7 @@ class AppManagerViewModel @Inject constructor(
     val packs = registry.installedPacks
     val entries = registry.entries
 
-    val offline: StateFlow<Boolean> = context.dataStore.data.map { it[OfflineModeKey] ?: false }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    val offline: StateFlow<Boolean> = com.mochyy.mochymusic.utils.OfflineMode.isOnFlow
 
     private class Prefs(
         val lyricsOrder: String,

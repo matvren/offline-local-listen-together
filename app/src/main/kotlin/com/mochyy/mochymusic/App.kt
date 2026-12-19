@@ -200,6 +200,7 @@ class App : Application(), SingletonImageLoader.Factory {
     private suspend fun initializeSettings() {
         val settings = dataStore.data.first()
         com.mochyy.mochymusic.utils.OfflineMode.set(settings[OfflineModeKey] ?: false)
+        com.mochyy.mochymusic.utils.OfflineMode.watchNetwork(this)
         com.mochyy.mochymusic.utils.DataSaver.attach(this)
         val locale = AppLanguage.systemLocale(this)
         val languageTag = locale.language
