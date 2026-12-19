@@ -24,12 +24,17 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import com.mochyy.mochymusic.utils.followAppProxy
+import com.mochyy.mochymusic.backend.CanvasBackend
 import com.mochyy.mochymusic.backend.CatalogBackend
+import com.mochyy.mochymusic.backend.CoverBackend
+import com.mochyy.mochymusic.constants.DownloadAnimatedArtistBannersKey
+import com.mochyy.mochymusic.constants.DownloadArtistBannersKey
+import com.mochyy.mochymusic.constants.DownloadArtistLogosKey
+import com.mochyy.mochymusic.constants.DownloadArtistPhotosKey
 import com.mochyy.mochymusic.constants.AudioQuality
 import com.mochyy.mochymusic.constants.DownloadQuality
 import com.mochyy.mochymusic.constants.DownloadQualityKey
 import com.mochyy.mochymusic.constants.IpVersionKey
-import com.mochyy.mochymusic.constants.KeepCanvasesKey
 import com.mochyy.mochymusic.constants.DownloadAnimatedCoversKey
 import com.mochyy.mochymusic.constants.OfflineModeKey
 import com.mochyy.mochymusic.importer.LocalArtwork
@@ -371,11 +376,8 @@ constructor(
 
         scope.launch { followBatches() }
         scope.launch { followAutoDownloads(context) }
-        // older downloads finished before their cover, lyrics and animated cover were saved: catch them up in the background
-        scope.launch { backfillExtras() }
-        // older downloads whose artist assets or animated cover were not saved yet: catch them up too
-        scope.launch { backfillArtistAssets() }
-        scope.launch { backfillAnimatedCovers() }
+        // older downloads finished before their cover, lyrics, animated cover and artist media were saved: catch them up whenever a download option is on and the packs are ready
+        scope.launch { followDownloadOptionBackfills() }
 
         // offline mode holds downloads where they are rather than failing them and they carry on when it's turned off, only then since resuming whenever offline reads off would undo downloads paused for another reason
         scope.launch {
@@ -520,6 +522,45 @@ constructor(
         extrasPrefs.edit().putStringSet("done", done).apply()
     }
 
+    private val backfillLock = Mutex()
+
+    // watches the download options and the provider packs; every time they are on and ready, old downloads are caught up
+    private suspend fun followDownloadOptionBackfills() {
+        val options = appContext.dataStore.data.map { data ->
+            listOf(
+                data[DownloadAnimatedCoversKey] ?: false,
+                data[DownloadArtistPhotosKey] ?: false,
+                data[DownloadArtistBannersKey] ?: false,
+                data[DownloadAnimatedArtistBannersKey] ?: false,
+                data[DownloadArtistLogosKey] ?: false,
+            )
+        }.distinctUntilChanged()
+        combine(options, CanvasBackend.isAvailable, CoverBackend.isAvailable) { flags, canvasReady, coverReady ->
+            Triple(flags, canvasReady, coverReady)
+        }
+            .distinctUntilChanged()
+            .collect { (flags, canvasReady, coverReady) ->
+                if (flags.none { it }) return@collect
+                scope.launch { runBackfillsWhenReady(canvasReady, coverReady) }
+            }
+    }
+
+    private suspend fun runBackfillsWhenReady(canvasReady: Boolean, coverReady: Boolean) {
+        if (!backfillLock.tryLock()) return
+        try {
+            if (!hasInternet()) return
+            // the packs can still be starting when the app opens; their providers must be published before they are asked
+            if (!canvasReady) withTimeoutOrNull(20_000L) { CanvasBackend.isAvailable.first { it } }
+            if (!coverReady) withTimeoutOrNull(20_000L) { CoverBackend.isAvailable.first { it } }
+            if (!hasInternet()) return
+            runCatching { backfillExtras() }
+            runCatching { backfillAnimatedCovers() }
+            runCatching { backfillArtistAssets() }
+        } finally {
+            backfillLock.unlock()
+        }
+    }
+
     // catches up songs downloaded before this version saved their extras, a few at a time so startup stays light
     private suspend fun backfillExtras() {
         if (!hasInternet()) return
@@ -527,7 +568,7 @@ constructor(
         val completed = downloads.value.values.filter { it.state == Download.STATE_COMPLETED }.map { it.request.id }
         var count = 0
         for (id in completed) {
-            if (id in done || count >= 10) continue
+            if (id in done || count >= 25) continue
             if (!saveExtras(id)) break
             count++
         }
@@ -547,7 +588,7 @@ constructor(
         val completed = downloads.value.values.filter { it.state == Download.STATE_COMPLETED }.map { it.request.id }
         var count = 0
         for (id in completed) {
-            if (id in done || count >= 10) continue
+            if (id in done || count >= 25) continue
             val song = runCatching { database.song(id).first() }.getOrNull() ?: continue
             if (runCatching { saveCanvas(song) }.getOrDefault(false)) {
                 markCanvasDone(id)
@@ -562,7 +603,7 @@ constructor(
         val completed = downloads.value.values.filter { it.state == Download.STATE_COMPLETED }.map { it.request.id }
         var count = 0
         for (id in completed) {
-            if (count >= 10) break
+            if (count >= 25) break
             val song = runCatching { database.song(id).first() }.getOrNull() ?: continue
             val pending = runCatching { ArtistAssets.hasPending(appContext, song) }.getOrDefault(false)
             if (!pending) continue
@@ -606,23 +647,27 @@ constructor(
         database.query { update(song.song.copy(thumbnailUrl = saved)) }
     }
 
-    // a downloaded song's animated cover looked up and its video kept in the player's canvas cache, only when both switches allow it
+    // a downloaded song's animated cover looked up and its whole video kept in the player's canvas cache, when the download option is on
     private suspend fun saveCanvas(song: com.mochyy.mochymusic.db.entities.Song): Boolean {
         if (OfflineMode.isOn) return false
         val data = appContext.dataStore.data.first()
-        val keep = data[KeepCanvasesKey] ?: true
         val autoDownload = data[DownloadAnimatedCoversKey] ?: false
-        if (!keep || !autoDownload) return false
+        if (!autoDownload) return false
+        // the pack can still be starting; wait a little for the canvas providers
+        if (CanvasBackend.providers.isEmpty()) {
+            withTimeoutOrNull(15_000L) { CanvasBackend.isAvailable.first { it } }
+        }
+        if (CanvasBackend.providers.isEmpty()) return false
         val title = normalizeCanvasSongTitle(song.song.title)
         val artist = normalizeCanvasArtistName(song.artists.firstOrNull()?.name.orEmpty())
         if (title.length < 2 || artist.length < 2) return false
         val found = runCatching {
-            withTimeoutOrNull(20_000L) {
-                findCanvas(appContext, title, artist, durationSec = song.song.duration.takeIf { it > 0 })
+            withTimeoutOrNull(25_000L) {
+                findCanvas(appContext, title, artist, durationSec = song.song.duration.takeIf { it > 0 }, refreshMiss = true)
             }
         }.getOrNull() ?: return false
-        prefetchCanvasVideo(appContext, found)
-        return true
+        // only count it as downloaded when the video bytes really landed in the cache
+        return runCatching { prefetchCanvasVideo(appContext, found) }.getOrDefault(false)
     }
 
     // the downloaded file's real size into the song's format record, playback checks the download holds the whoel song against that size and a flac is several times the size youtube's stream was recorded at

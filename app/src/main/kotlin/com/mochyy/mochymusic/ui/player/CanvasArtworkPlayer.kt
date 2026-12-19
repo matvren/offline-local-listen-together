@@ -40,9 +40,11 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.mochyy.mochymusic.LocalAppContentObscured
 import com.mochyy.mochymusic.constants.CanvasBestQualityKey
+import com.mochyy.mochymusic.constants.DownloadAnimatedCoversKey
 import com.mochyy.mochymusic.constants.KeepCanvasesKey
 import com.mochyy.mochymusic.utils.rememberDataSaverActive
 import com.mochyy.mochymusic.utils.rememberPreference
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.util.Locale
 import android.app.ActivityManager
@@ -84,11 +86,11 @@ internal suspend fun forgetKeptCanvases(context: Context) = kotlinx.coroutines.w
     runCatching { CanvasVideoCache.clear(context.applicationContext) }
 }
 
-/** Saves one song's animated cover video into the same cache the player reads, so it plays offline too. */
-internal suspend fun prefetchCanvasVideo(context: Context, artwork: com.mochyy.mochymusic.module.catalog.CanvasArtwork?) {
-    val url = artwork?.preferredAnimationUrl?.takeIf { it.isNotBlank() } ?: return
+/** Saves one song's animated cover video into the same cache the player reads, so it plays offline too. Returns true when the whole video was cached. */
+internal suspend fun prefetchCanvasVideo(context: Context, artwork: com.mochyy.mochymusic.module.catalog.CanvasArtwork?): Boolean {
+    val url = artwork?.preferredAnimationUrl?.takeIf { it.isNotBlank() } ?: return false
     val app = context.applicationContext
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val cache = CanvasVideoCache.get(app)
         val upstream = DefaultDataSource.Factory(app, OkHttpDataSource.Factory(CanvasHttpClient))
         val source = CacheDataSource.Factory()
@@ -97,20 +99,81 @@ internal suspend fun prefetchCanvasVideo(context: Context, artwork: com.mochyy.m
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
             .createDataSource()
         try {
-            source.open(
-                androidx.media3.datasource.DataSpec.Builder()
-                    .setUri(android.net.Uri.parse(url))
-                    .build(),
-            )
-            val buffer = ByteArray(64 * 1024)
-            while (source.read(buffer, 0, buffer.size) != C.RESULT_END_OF_INPUT) {
-                // reading the stream fills the cache
-            }
+            if (url.contains(".m3u8", ignoreCase = true)) cacheHls(source, url) else cacheFetch(source, url, 250L * 1024 * 1024, collect = false) != null
         } catch (_: Exception) {
+            false
         } finally {
             runCatching { source.close() }
         }
     }
+}
+
+private class CachedBytes(val bytes: ByteArray, val size: Long)
+
+// reads one url all the way through the cache, so the player can replay it with no network
+private fun cacheFetch(source: CacheDataSource, url: String, maxBytes: Long, collect: Boolean): CachedBytes? {
+    if (maxBytes <= 0L) return null
+    val spec = androidx.media3.datasource.DataSpec.Builder()
+        .setUri(android.net.Uri.parse(url))
+        .build()
+    val out = if (collect) java.io.ByteArrayOutputStream() else null
+    var total = 0L
+    return try {
+        source.open(spec)
+        val buffer = ByteArray(64 * 1024)
+        while (true) {
+            val read = source.read(buffer, 0, buffer.size)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out?.write(buffer, 0, read)
+        }
+        CachedBytes(out?.toByteArray() ?: ByteArray(0), total)
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { source.close() }
+    }
+}
+
+private fun resolveMediaUrl(base: String, part: String): String? =
+    base.toHttpUrlOrNull()?.resolve(part)?.toString()
+
+// an HLS canvas is the playlist plus every segment; caching only the playlist left the video missing offline
+private fun cacheHls(source: CacheDataSource, url: String): Boolean {
+    val playlist = cacheFetch(source, url, 4L * 1024 * 1024, collect = true)?.bytes?.toString(Charsets.UTF_8) ?: return false
+    var mediaUrl = url
+    var media = playlist
+    if ("#EXT-X-STREAM-INF" in media) {
+        val variant = media.lineSequence().map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("#") }.firstOrNull() ?: return false
+        val variantUrl = resolveMediaUrl(mediaUrl, variant) ?: return false
+        mediaUrl = variantUrl
+        media = cacheFetch(source, variantUrl, 4L * 1024 * 1024, collect = true)?.bytes?.toString(Charsets.UTF_8) ?: return false
+    }
+    var total = 0L
+    val maxBytes = 250L * 1024 * 1024
+    var segments = 0
+    var hasInit = false
+    for (line in media.lineSequence().map { it.trim() }) {
+        if (line.isEmpty()) continue
+        if (line.startsWith("#")) {
+            if (line.startsWith("#EXT-X-MAP") || line.startsWith("#EXT-X-KEY")) {
+                val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.let { resolveMediaUrl(mediaUrl, it) }
+                if (uri != null) {
+                    val fetched = cacheFetch(source, uri, maxBytes - total, collect = false) ?: return false
+                    total += fetched.size
+                    hasInit = true
+                }
+            }
+            continue
+        }
+        val segUrl = resolveMediaUrl(mediaUrl, line) ?: continue
+        val fetched = cacheFetch(source, segUrl, maxBytes - total, collect = false) ?: return false
+        total += fetched.size
+        segments++
+    }
+    return segments > 0 || hasInit
 }
 
 // how much room the kept covers and their videos take, for storage
@@ -211,6 +274,9 @@ fun CanvasArtworkPlayer(
     // data saver keeps covers on the light version even with the sharpest one picked
     val bestQuality = rememberPreference(CanvasBestQualityKey, defaultValue = true).value && !rememberDataSaverActive()
     val keepCanvases by rememberPreference(KeepCanvasesKey, defaultValue = true)
+    // downloaded animated covers need the cache kept too, even when keep animated covers itself is off
+    val downloadAnimatedCovers by rememberPreference(DownloadAnimatedCoversKey, defaultValue = false)
+    val keepCanvasCache = keepCanvases || downloadAnimatedCovers
     val obscured = LocalAppContentObscured.current.value
     // release the canvas decoder and texture surface while the app is backgrounded so media codecs and gl buffers drop to zero
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
@@ -244,9 +310,9 @@ fun CanvasArtworkPlayer(
     // the texture and session outlive url swaps, so skipping tracks reuses one mediacodec instead of tearing down and rebuilding exoplayer
     val texture = remember { CanvasTexture() }
     val appContext = remember(context) { context.applicationContext }
-    val session = remember(keepCanvases, maxSizePx) {
+    val session = remember(keepCanvasCache, maxSizePx) {
         // read here on the main thread: the canvas thread builds the factory, and reading the preference's state there before this composition applied crashed the app
-        val keep = keepCanvases
+        val keep = keepCanvasCache
         CanvasVideoSession(
             context = appContext,
             mediaSourceFactoryProvider = { buildCanvasMediaSourceFactory(appContext, keep) },

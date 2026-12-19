@@ -4,6 +4,7 @@ package com.mochyy.mochymusic.playback
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.Uri
 import com.mochyy.mochymusic.backend.CanvasBackend
 import com.mochyy.mochymusic.backend.CoverBackend
 import com.mochyy.mochymusic.backend.CatalogBackend
@@ -37,6 +38,17 @@ enum class ArtistAssetKind(val fileName: String) {
     LOGO("logo.png"),
 }
 
+/** what is saved for one artist on this phone, ready to load into the artist page */
+data class LocalArtistAssets(
+    val photoUrl: String? = null,
+    val bannerUrl: String? = null,
+    val motionUrl: String? = null,
+    val logoUrl: String? = null,
+    val logoAspect: Float? = null,
+) {
+    val isEmpty: Boolean get() = photoUrl == null && bannerUrl == null && motionUrl == null && logoUrl == null
+}
+
 /** saves artist photos, banners, animated banners and custom logos for downloaded songs, following the download options */
 object ArtistAssets {
     private const val ROOT = "artist_assets"
@@ -44,6 +56,7 @@ object ArtistAssets {
     private const val ATTEMPTED = "attempted"
     private const val MaxImageBytes = 25L * 1024 * 1024
     private const val MaxMotionBytes = 100L * 1024 * 1024
+    private const val LOGO_ASPECT = "logo.aspect"
 
     private val client: OkHttpClient by lazy {
         AppProxy.sharedClient.newBuilder()
@@ -121,11 +134,8 @@ object ArtistAssets {
 
             if (wantPhoto && !hasSaved(folder, ArtistAssetKind.PHOTO) && attemptedKey(ArtistAssetKind.PHOTO, key) !in tried) {
                 val url = resolvePhoto(name, artist.id)
+                // a missing url or a failed save can be a passing network problem, so leave it unmarked to retry later
                 if (url != null && saveImage(url, File(folder, ArtistAssetKind.PHOTO.fileName), MaxImageBytes)) {
-                    markAttempted(store, ArtistAssetKind.PHOTO, key)
-                    tried += attemptedKey(ArtistAssetKind.PHOTO, key)
-                } else if (url == null && CoverBackend.providers.isNotEmpty()) {
-                    // the sources answered and had no photo for this artist, so don't keep asking each launch
                     markAttempted(store, ArtistAssetKind.PHOTO, key)
                     tried += attemptedKey(ArtistAssetKind.PHOTO, key)
                 }
@@ -143,36 +153,41 @@ object ArtistAssets {
             if (pendingKinds.isEmpty()) continue
             if (CanvasBackend.providers.isEmpty()) continue
             val editorial = runCatching {
-                withTimeoutOrNull(15_000L) { CanvasBackend.artistEditorial(name) }
+                withTimeoutOrNull(20_000L) { CanvasBackend.artistEditorial(name) }
             }.getOrNull()
-            if (editorial == null) {
-                // provider answered with no editorial data; stop retrying these kinds for this artist
-                pendingKinds.forEach { kind ->
-                    markAttempted(store, kind, key)
-                    tried += attemptedKey(kind, key)
-                }
-                continue
-            }
+            // no answer (offline, timeout or providers not loaded yet) must not stick, so the backfill tries again later
+            if (editorial == null) continue
             if (ArtistAssetKind.BANNER in pendingKinds) {
                 val raw = editorial.previewFrameUrl ?: editorial.bannerUrl
-                if (raw != null && saveImage(appleArtUrl(raw, 1600, 1600, "jpg"), File(folder, ArtistAssetKind.BANNER.fileName), MaxImageBytes)) {
+                if (raw == null) {
+                    // the provider answered and has no banner for this artist
+                    markAttempted(store, ArtistAssetKind.BANNER, key)
+                    tried += attemptedKey(ArtistAssetKind.BANNER, key)
+                } else if (saveImage(appleArtUrl(raw, 1600, 1600, "jpg"), File(folder, ArtistAssetKind.BANNER.fileName), MaxImageBytes)) {
                     markAttempted(store, ArtistAssetKind.BANNER, key)
                     tried += attemptedKey(ArtistAssetKind.BANNER, key)
                 }
             }
             if (ArtistAssetKind.MOTION in pendingKinds) {
                 val raw = editorial.motionSquareUrl ?: editorial.motionVideoUrl
-                if (raw != null && saveMotion(raw, File(folder, ArtistAssetKind.MOTION.fileName), MaxMotionBytes)) {
+                if (raw == null) {
+                    markAttempted(store, ArtistAssetKind.MOTION, key)
+                    tried += attemptedKey(ArtistAssetKind.MOTION, key)
+                } else if (saveMotion(raw, File(folder, ArtistAssetKind.MOTION.fileName), MaxMotionBytes)) {
                     markAttempted(store, ArtistAssetKind.MOTION, key)
                     tried += attemptedKey(ArtistAssetKind.MOTION, key)
                 }
             }
             if (ArtistAssetKind.LOGO in pendingKinds) {
                 val raw = editorial.logoUrl
-                if (raw != null) {
+                if (raw == null) {
+                    markAttempted(store, ArtistAssetKind.LOGO, key)
+                    tried += attemptedKey(ArtistAssetKind.LOGO, key)
+                } else {
                     val aspect = editorial.logoAspect ?: 3f
                     val height = (900 / aspect).toInt().coerceAtLeast(1)
                     if (saveImage(appleArtUrl(raw, 900, height, "png"), File(folder, ArtistAssetKind.LOGO.fileName), MaxImageBytes)) {
+                        runCatching { File(folder, LOGO_ASPECT).writeText(aspect.toString()) }
                         markAttempted(store, ArtistAssetKind.LOGO, key)
                         tried += attemptedKey(ArtistAssetKind.LOGO, key)
                     }
@@ -251,25 +266,40 @@ object ArtistAssets {
         outDir.mkdirs()
         var total = 0L
         var segment = 0
-        for (line in media.lineSequence().map { it.trim() }) {
-            if (line.isEmpty() || line.startsWith("#")) {
+        // the playlist is rewritten to the local file names so the saved copy plays without the original links
+        val rewritten = StringBuilder()
+        for (rawLine in media.lineSequence()) {
+            val line = rawLine.trim()
+            if (line.startsWith("#")) {
                 if (line.startsWith("#EXT-X-MAP")) {
                     val mapUrl = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.let { resolveUrl(mediaUrl, it) }
                     if (mapUrl != null) {
                         val bytes = fetchBytes(mapUrl, maxBytes - total) ?: return false
                         total += bytes.size
+                        if (total > maxBytes) return false
                         File(outDir, "init.bin").writeBytes(bytes)
+                        rewritten.append(line.replace(Regex("URI=\"[^\"]+\""), "URI=\"init.bin\"")).append('\n')
+                    } else {
+                        rewritten.append(line).append('\n')
                     }
+                } else {
+                    rewritten.append(line).append('\n')
                 }
+                continue
+            }
+            if (line.isEmpty()) {
+                rewritten.append('\n')
                 continue
             }
             val segUrl = resolveUrl(mediaUrl, line) ?: continue
             val bytes = fetchBytes(segUrl, maxBytes - total) ?: return false
             total += bytes.size
             if (total > maxBytes) return false
-            File(outDir, "seg_%05d.ts".format(segment++)).writeBytes(bytes)
+            val name = "seg_%05d.ts".format(segment++)
+            File(outDir, name).writeBytes(bytes)
+            rewritten.append(name).append('\n')
         }
-        File(outDir, "playlist.m3u8").writeText(media)
+        File(outDir, "playlist.m3u8").writeText(rewritten.toString())
         return segment > 0 || File(outDir, "init.bin").isFile
     }
 
@@ -305,6 +335,33 @@ object ArtistAssets {
         }
     } catch (_: Exception) {
         null
+    }
+
+    /** the saved media for this artist on this phone, with file links ready for the artist page; null/empty when nothing is saved */
+    fun local(context: Context, name: String): LocalArtistAssets {
+        val clean = name.trim()
+        if (clean.length < 2) return LocalArtistAssets()
+        val folder = artistFolder(context, artistKey(clean))
+        if (!folder.isDirectory) return LocalArtistAssets()
+        fun urlOf(kind: ArtistAssetKind): String? {
+            val file = File(folder, kind.fileName)
+            if (!hasSaved(folder, kind)) return null
+            if (kind == ArtistAssetKind.MOTION && file.isDirectory) {
+                val playable = listOf("playlist.m3u8", "video.mp4").map { File(file, it) }.firstOrNull { it.isFile && it.length() > 0L } ?: return null
+                return Uri.fromFile(playable).toString()
+            }
+            return Uri.fromFile(file).toString()
+        }
+        val logoAspect = File(folder, LOGO_ASPECT).takeIf { it.isFile }?.let { f ->
+            runCatching { f.readText().trim().toFloat() }.getOrNull()?.takeIf { it > 0f }
+        }
+        return LocalArtistAssets(
+            photoUrl = urlOf(ArtistAssetKind.PHOTO),
+            bannerUrl = urlOf(ArtistAssetKind.BANNER),
+            motionUrl = urlOf(ArtistAssetKind.MOTION),
+            logoUrl = urlOf(ArtistAssetKind.LOGO),
+            logoAspect = logoAspect,
+        )
     }
 
     private fun fileOf(context: Context, folder: File, kind: ArtistAssetKind): File = File(folder, kind.fileName)

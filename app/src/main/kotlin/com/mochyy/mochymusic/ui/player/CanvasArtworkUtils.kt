@@ -15,6 +15,7 @@ import com.mochyy.mochymusic.modules.graph.GraphMigration
 import com.mochyy.mochymusic.modules.graph.Slot
 import com.mochyy.mochymusic.modules.graph.SlotItems
 import com.mochyy.mochymusic.constants.KeepCanvasesKey
+import com.mochyy.mochymusic.constants.DownloadAnimatedCoversKey
 import com.mochyy.mochymusic.constants.SpotifyCanvasKey
 import com.mochyy.mochymusic.extensions.toEnum
 import com.mochyy.mochymusic.module.TrackQuery
@@ -102,14 +103,21 @@ internal suspend fun findCanvas(
     album: String? = null,
     storefront: String = "us",
     durationSec: Int? = null,
+    // a known miss is skipped for a while, but a download asks again even when a past play saw none
+    refreshMiss: Boolean = false,
 ): CanvasArtwork? {
     if (CanvasBackend.providers.isEmpty()) return null
     val orderKeys = canvasSources(context).takeIf { it.isNotEmpty() } ?: return null
     val spotify = SlotItems.CanvasSpotify in orderKeys
-    val key = if (context.dataStore.get(KeepCanvasesKey, true)) {
+    val keepCanvas = context.dataStore.get(KeepCanvasesKey, true) || context.dataStore.get(DownloadAnimatedCoversKey, false)
+    val key = if (keepCanvas) {
         CanvasLookupStore.keyFor(orderKeys.joinToString("-"), storefront, title, artist, album, durationSec)
     } else null
-    if (key != null) CanvasLookupStore.find(context, key)?.let { return it.artwork }
+    if (key != null) {
+        val known = CanvasLookupStore.find(context, key)
+        if (known?.artwork != null) return known.artwork
+        if (known != null && !refreshMiss) return null
+    }
     val query = TrackQuery(
         title = title,
         artists = listOf(artist).filter { it.isNotBlank() },

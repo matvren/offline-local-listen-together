@@ -207,13 +207,15 @@ fun ArtistScreen(
     val name = header?.name ?: page?.artist?.title ?: libraryArtist?.artist?.name.orEmpty()
     val photo = page?.artist?.thumbnail ?: libraryArtist?.artist?.thumbnailUrl
     val appleStill = apple?.previewFrameUrl?.let { appleArtworkUrl(it, 1200, 1200) }
+    // the banner's still: Apple's frame or the downloaded copy saved on this phone
+    val bannerStill = appleStill ?: header?.bannerUrl
     val shelves = remember(page) { page?.let { ArtistShelves(it.sections) } }
     val showsBio by viewModel.showsBio.collectAsState()
     val bio = if (!showsBio) null else page?.description?.takeIf { it.isNotBlank() } ?: apple?.bio?.takeIf { it.isNotBlank() }
     val isLocalArtist = libraryArtist?.artist?.isLocal == true
 
-    // the colour comes off the banner: Apple's frame once it's there, the photo until then
-    val themeColor by rememberCoverThemeColor(appleStill ?: photo?.resize(544, 544))
+    // the colour comes off the banner: Apple's frame or the saved copy once it's there, the photo until then
+    val themeColor by rememberCoverThemeColor(bannerStill ?: photo?.resize(544, 544))
     val background = animateColorAsState(
         targetValue = themeColor ?: MaterialTheme.colorScheme.background,
         animationSpec = tween(600),
@@ -349,7 +351,7 @@ fun ArtistScreen(
         ) {
             ArtistBanner(
                 photoUrl = photo?.resize(800, 800),
-                stillUrl = appleStill,
+                stillUrl = bannerStill,
                 motionUrl = header?.motionUrl?.takeIf { opened && showBackgroundVideo },
                 playMotion = { opened && atRest && !obscured.value },
                 edgeBlur = edgeBlur,

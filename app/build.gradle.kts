@@ -34,7 +34,7 @@ extensions.configure<ApplicationExtension> {
         applicationId = "com.mochy.mochymusic"
         minSdk = 24
         targetSdk = 37
-        versionCode = 90
+        versionCode = 91
         versionName = "10.3.2 build#1326"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
