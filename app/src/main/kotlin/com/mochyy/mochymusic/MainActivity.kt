@@ -1493,6 +1493,10 @@ class MainActivity : ComponentActivity() {
 
                     // kept in its own scope so crossing progress 0.2 mid-spring never recomposes the root scaffold
                     com.mochyy.mochymusic.ui.utils.OwnScope {
+                        // back should leave the open player even though the sheet is composed before the nav host
+                        androidx.activity.compose.BackHandler(enabled = playerBottomSheetState.isExpandedOrExpanding) {
+                            if (playerBottomSheetState.backInterceptor?.invoke() != true) playerBottomSheetState.collapseSoft()
+                        }
                         val playerOpen by remember { derivedStateOf { playerBottomSheetState.progress > 0.2f } }
                         val steerPillLift = androidx.compose.animation.core.animateDpAsState(
                             targetValue = 8.dp + when {
