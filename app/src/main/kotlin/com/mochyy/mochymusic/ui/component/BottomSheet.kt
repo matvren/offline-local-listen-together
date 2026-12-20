@@ -105,6 +105,9 @@ private val SheetReleaseSpeed = 300.dp
 // let go slower, and it closes once it was pulled this far down, as one swipe always has; less springs back open
 private val SheetCloseTravel = 36.dp
 
+// how close to a rest bound counts as resting there, in dp
+private const val SheetRestEpsilonDp = 0.01f
+
 // the mini player let go of slowly opens once it was pulled this far up; less drops back into the mini player
 private val SheetOpenTravel = 36.dp
 
@@ -936,16 +939,17 @@ class BottomSheetState(
 
     val value by animatable.asState()
 
+    // a soft spring can stop a hair short of its end, so resting at an anchor is read with a tiny tolerance and the settle watchdog snaps the value the exact rest of the way
     val isDismissed by derivedStateOf {
-        value == dismissedBound
+        (value - dismissedBound).value < SheetRestEpsilonDp
     }
 
     val isCollapsed by derivedStateOf {
-        value == collapsedBound
+        kotlin.math.abs((value - collapsedBound).value) < SheetRestEpsilonDp
     }
 
     val isExpanded by derivedStateOf {
-        value == expandedBound
+        kotlin.math.abs((value - expandedBound).value) < SheetRestEpsilonDp
     }
 
     // open or on its way there, is expanded only holds once the open spring settles and drops on a window height change, so the player's menus and swipe down go by this instead
@@ -957,7 +961,7 @@ class BottomSheetState(
             if (isExpandedOrExpanding) 1f else 0f
         } else {
             val raw = 1f - (expandedBound - animatable.value) / span
-            if (raw.isFinite()) raw else 0f
+            if (raw.isFinite() && raw > 0.0001f) raw else 0f
         }
     }
 
@@ -976,16 +980,36 @@ class BottomSheetState(
     }
 
     fun collapse(animationSpec: AnimationSpec<Dp>) {
+        // already on its way down: a second back press or close must not restart the slide
+        if (anchor() == collapsedAnchor && animatable.isRunning) return
         onAnchorChanged(collapsedAnchor)
-        coroutineScope.launch {
-            animatable.animateTo(collapsedBound, animationSpec)
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                animatable.animateTo(collapsedBound, animationSpec)
+            } finally {
+                // always land exactly on the mini player, even if the spring stopped a hair short or was cut off
+                if (anchor() == collapsedAnchor) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        if (animatable.value != collapsedBound) animatable.snapTo(collapsedBound)
+                    }
+                }
+            }
         }
     }
 
     fun expand(animationSpec: AnimationSpec<Dp>) {
+        if (anchor() == expandedAnchor && animatable.isRunning) return
         onAnchorChanged(expandedAnchor)
-        coroutineScope.launch {
-            animatable.animateTo(expandedBound, animationSpec)
+        coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            try {
+                animatable.animateTo(expandedBound, animationSpec)
+            } finally {
+                if (anchor() == expandedAnchor) {
+                    kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        if (animatable.value != expandedBound) animatable.snapTo(expandedBound)
+                    }
+                }
+            }
         }
     }
 
@@ -1221,23 +1245,28 @@ fun rememberBottomSheetState(
         }
     }
 
-    // the sheet always ends where it was last sent, if an animation is cut short the anchor and drawn sheet disagree and the player looks open but reads as closing, so when nothing animates it is sent the rest of the way
+    // the sheet always ends exactly where it was last sent: a soft spring can stop a hair short and a cut short animation can freeze part way, so if the value stops moving for a beat away from where the anchor sent it, it is put the rest of the way there
     LaunchedEffect(state) {
-        snapshotFlow {
-            val target = when (previousAnchor) {
-                expandedAnchor -> state.expandedBound
-                collapsedAnchor -> state.collapsedBound
-                else -> state.dismissedBound
+        snapshotFlow { Triple(previousAnchor, state.isHeld, animatable.value) }
+            .collectLatest { (anchor, held, value) ->
+                // a finger holding the sheet keeps it where it is; sending it home then fought the drag and yanked the player back
+                if (held) return@collectLatest
+                val target = when (anchor) {
+                    expandedAnchor -> state.expandedBound
+                    collapsedAnchor -> state.collapsedBound
+                    else -> state.dismissedBound
+                }
+                if (value == target) return@collectLatest
+                // a beat first: every frame of a healthy animation emits again and resets this wait
+                delay(SheetSettleGraceMs)
+                if (state.isHeld) return@collectLatest
+                val nowTarget = when (previousAnchor) {
+                    expandedAnchor -> state.expandedBound
+                    collapsedAnchor -> state.collapsedBound
+                    else -> state.dismissedBound
+                }
+                if (animatable.value != nowTarget) animatable.snapTo(nowTarget)
             }
-            // a finger holding the sheet keeps it where it is; sending it home then fought the drag and yanked the player back
-            if (state.isHeld || animatable.isRunning || animatable.value == target) null else target
-        }.collectLatest { target ->
-            if (target == null) return@collectLatest
-            // a beat first, an animation just launched starts within a frame and this then stands down
-            delay(SheetSettleGraceMs)
-            // launched on its own, so the next emission (the animation starting) can't cancel it
-            coroutineScope.launch { animatable.animateTo(target, PlayerSheetAnimationSpec) }
-        }
     }
     return state
 }

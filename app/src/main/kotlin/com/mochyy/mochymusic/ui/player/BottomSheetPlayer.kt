@@ -545,15 +545,15 @@ private fun PlayerSheet(
             onLyrics = { styleLyricsOpen = true },
             onExitVideoMode = { exitVideoMode.value() },
             onOpenArtist = { artistId ->
-                state.collapseNow()
+                state.collapseSoft()
                 navController.navigate("artist/$artistId")
             },
             onOpenAlbum = { albumId ->
-                state.collapseNow()
+                state.collapseSoft()
                 navController.navigate("album/$albumId")
             },
             onOpenRoute = { route ->
-                state.collapseNow()
+                state.collapseSoft()
                 navController.navigate(route)
             },
             onClose = { state.collapseSoft() },
@@ -1858,13 +1858,13 @@ private fun PlayerSheet(
             com.mochyy.mochymusic.ui.player.menu.SongDetailsSheet(
                 onDismiss = { showSongDetails = false },
                 onOpenArtist = { artistId ->
-                    state.collapseNow()
                     showSongDetails = false
+                    state.collapseSoft()
                     navController.navigate("artist/$artistId")
                 },
                 onOpenAlbum = { albumId ->
-                    state.collapseNow()
                     showSongDetails = false
+                    state.collapseSoft()
                     navController.navigate("album/$albumId")
                 },
             )
@@ -1881,7 +1881,7 @@ private fun PlayerSheet(
                 onEqualizer = openEqualizer,
                 onSongDetails = { showSongDetails = true },
                 onOpenRoute = { route ->
-                    state.collapseNow()
+                    state.collapseSoft()
                     navController.navigate(route)
                 },
                 onDismiss = {

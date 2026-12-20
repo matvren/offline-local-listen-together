@@ -151,10 +151,10 @@ fun PlayerHandle(
     val bend = remember { Animatable(0f) }
     var pressed by remember { mutableStateOf(false) }
 
-    // a chevron while pressed and while the player is closing, flat again once it's down so the next open starts from the bar
+    // a chevron only while the finger holds the handle; closing the player keeps the flat dart shape so no arrow is left at the top
     LaunchedEffect(sheet) {
-        snapshotFlow { pressed || (!sheet.isExpandedOrExpanding && sheet.progress > 0f) }
-            .collectLatest { chevron -> bend.animateTo(if (chevron) 1f else 0f, HandleBendSpring) }
+        snapshotFlow { pressed }
+            .collectLatest { down -> bend.animateTo(if (down) 1f else 0f, HandleBendSpring) }
     }
     LaunchedEffect(sheet, state) {
         snapshotFlow { sheet.isExpandedOrExpanding }.collectLatest { open -> if (open) state.wake() }
@@ -188,11 +188,15 @@ fun PlayerHandle(
                         return@awaitEachGesture
                     }
                     pressed = true
-                    val up = waitForUpOrCancellation()
-                    pressed = false
-                    if (up != null) {
-                        up.consume()
-                        sheet.collapseSoft()
+                    try {
+                        val up = waitForUpOrCancellation()
+                        if (up != null) {
+                            up.consume()
+                            sheet.collapseSoft()
+                        }
+                    } finally {
+                        // a cancelled gesture must never leave the bar stuck as an arrow
+                        pressed = false
                     }
                 }
             }
