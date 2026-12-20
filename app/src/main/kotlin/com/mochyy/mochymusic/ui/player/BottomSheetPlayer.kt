@@ -547,22 +547,22 @@ private fun PlayerSheet(
             onExitVideoMode = { exitVideoMode.value() },
             onOpenArtist = { artistId ->
                 navScope.launch {
-                    state.collapseSoft()
-                    androidx.compose.runtime.withFrameNanos { }
+                    state.collapseNow()
+                    
                     navController.navigate("artist/$artistId")
                 }
             },
             onOpenAlbum = { albumId ->
                 navScope.launch {
-                    state.collapseSoft()
-                    androidx.compose.runtime.withFrameNanos { }
+                    state.collapseNow()
+                    
                     navController.navigate("album/$albumId")
                 }
             },
             onOpenRoute = { route ->
                 navScope.launch {
-                    state.collapseSoft()
-                    androidx.compose.runtime.withFrameNanos { }
+                    state.collapseNow()
+                    
                     navController.navigate(route)
                 }
             },
@@ -1869,17 +1869,15 @@ private fun PlayerSheet(
                 onDismiss = { showSongDetails = false },
                 onOpenArtist = { artistId ->
                     navScope.launch {
-                        state.collapseSoft()
+                        state.collapseNow()
                         showSongDetails = false
-                        androidx.compose.runtime.withFrameNanos { }
                         navController.navigate("artist/$artistId")
                     }
                 },
                 onOpenAlbum = { albumId ->
                     navScope.launch {
-                        state.collapseSoft()
+                        state.collapseNow()
                         showSongDetails = false
-                        androidx.compose.runtime.withFrameNanos { }
                         navController.navigate("album/$albumId")
                     }
                 },
@@ -1898,8 +1896,8 @@ private fun PlayerSheet(
                 onSongDetails = { showSongDetails = true },
                 onOpenRoute = { route ->
                     navScope.launch {
-                        state.collapseSoft()
-                        androidx.compose.runtime.withFrameNanos { }
+                        state.collapseNow()
+                        
                         navController.navigate(route)
                     }
                 },

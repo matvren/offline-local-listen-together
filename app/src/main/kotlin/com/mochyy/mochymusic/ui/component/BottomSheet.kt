@@ -1001,6 +1001,14 @@ class BottomSheetState(
         collapse(PlayerSheetAnimationSpec)
     }
 
+    // snaps the sheet to the mini player right away, for leaving the player to another screen
+    fun collapseNow() {
+        onAnchorChanged(collapsedAnchor)
+        coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            animatable.snapTo(collapsedBound)
+        }
+    }
+
     fun expandSoft() {
         expand(PlayerSheetAnimationSpec)
     }
