@@ -171,6 +171,16 @@
     <string name="customise_animation_on_top">On top of your phone\'s animation speed</string>
     <string name="customise_off">Off</string>
     <string name="customise_animation_speed">Animation speed</string>
+    <string name="customise_player_close">Player open and close</string>
+    <string name="customise_artist_album_animation">Artist and album pages</string>
+    <string name="customise_anim_soft">Soft</string>
+    <string name="customise_anim_quick">Quick</string>
+    <string name="customise_anim_bounce">Bounce</string>
+    <string name="customise_anim_instant">Instant</string>
+    <string name="customise_anim_slide">Slide</string>
+    <string name="customise_anim_fade">Fade</string>
+    <string name="customise_anim_zoom">Zoom</string>
+    <string name="customise_anim_none">None</string>
     <string name="customise_slower">slower</string>
     <string name="customise_faster">faster</string>
     <string name="customise_lyrics_animation">Lyrics\nAnimation</string>

@@ -1479,6 +1479,12 @@ val BlurStrengthPxKey = floatPreferencesKey("blurStrengthPx")
 val ElementBlurKey = booleanPreferencesKey("elementBlur")
 // how fast animations run on top of android's own animation speed, 1 means just follow android
 val AnimationSpeedKey = floatPreferencesKey("animationSpeed")
+// how the open player slides away when it closes, chosen in customisation
+val PlayerCloseAnimationKey = stringPreferencesKey("playerCloseAnimation")
+enum class PlayerCloseAnimation { SOFT, QUICK, BOUNCY, INSTANT }
+// how artist and album pages come in and leave, chosen in customisation
+val ArtistAlbumAnimationKey = stringPreferencesKey("artistAlbumAnimation")
+enum class ArtistAlbumAnimation { SLIDE, FADE, ZOOM, NONE }
 // the phone's status bar over the open player, off hides it on every player style, the ipod too
 val PlayerStatusBarKey = booleanPreferencesKey("playerStatusBar")
 // out of the box the open player runs to the top of the screen with the status bar hidden

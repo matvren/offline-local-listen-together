@@ -1022,7 +1022,7 @@ class BottomSheetState(
     }
 
     fun collapseSoft() {
-        collapse(PlayerSheetAnimationSpec)
+        collapse(com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.closeSpec())
     }
 
     // snaps the sheet to the mini player right away, for leaving the player to another screen
@@ -1034,7 +1034,7 @@ class BottomSheetState(
     }
 
     fun expandSoft() {
-        expand(PlayerSheetAnimationSpec)
+        expand(com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.closeSpec())
     }
 
     fun dismiss() {

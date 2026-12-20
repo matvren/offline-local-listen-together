@@ -44,6 +44,10 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.AnimationSpeedKey
+import com.mochyy.mochymusic.constants.ArtistAlbumAnimation
+import com.mochyy.mochymusic.constants.ArtistAlbumAnimationKey
+import com.mochyy.mochymusic.constants.PlayerCloseAnimation
+import com.mochyy.mochymusic.constants.PlayerCloseAnimationKey
 import androidx.compose.ui.res.stringResource
 import com.mochyy.mochymusic.constants.BlurQuality
 import com.mochyy.mochymusic.constants.BlurQualityKey
@@ -220,6 +224,67 @@ internal fun AnimationSection(modifier: Modifier = Modifier) {
             },
             enabled = enabled,
         )
+        Spacer(Modifier.height(11.dp))
+        TransitionMotionCard(enabled = enabled)
+    }
+}
+
+// the two transition pickers: how the player slides away and how artist and album pages come in
+@Composable
+private fun TransitionMotionCard(enabled: Boolean) {
+    val (closeStyle, onCloseStyle) = rememberEnumPreference(PlayerCloseAnimationKey, defaultValue = PlayerCloseAnimation.SOFT)
+    val (pageStyle, onPageStyle) = rememberEnumPreference(ArtistAlbumAnimationKey, defaultValue = ArtistAlbumAnimation.SLIDE)
+    val haptic = LocalHapticFeedback.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(LabColors.Card)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Column {
+            Text(stringResource(R.string.customise_player_close), style = PillTextStyle, color = Color.White)
+            Spacer(Modifier.height(8.dp))
+            MiniSegmented(
+                options = listOf(
+                    stringResource(R.string.customise_anim_soft),
+                    stringResource(R.string.customise_anim_quick),
+                    stringResource(R.string.customise_anim_bounce),
+                    stringResource(R.string.customise_anim_instant),
+                ),
+                selectedIndex = closeStyle.ordinal,
+                onSelect = { index ->
+                    val next = PlayerCloseAnimation.entries[index]
+                    if (next != closeStyle) {
+                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        onCloseStyle(next)
+                    }
+                },
+                enabled = enabled,
+            )
+        }
+        Column {
+            Text(stringResource(R.string.customise_artist_album_animation), style = PillTextStyle, color = Color.White)
+            Spacer(Modifier.height(8.dp))
+            MiniSegmented(
+                options = listOf(
+                    stringResource(R.string.customise_anim_slide),
+                    stringResource(R.string.customise_anim_fade),
+                    stringResource(R.string.customise_anim_zoom),
+                    stringResource(R.string.customise_anim_none),
+                ),
+                selectedIndex = pageStyle.ordinal,
+                onSelect = { index ->
+                    val next = ArtistAlbumAnimation.entries[index]
+                    if (next != pageStyle) {
+                        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+                        onPageStyle(next)
+                    }
+                },
+                enabled = enabled,
+            )
+        }
     }
 }
 

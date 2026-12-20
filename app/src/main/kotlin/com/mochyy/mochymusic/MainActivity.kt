@@ -551,6 +551,19 @@ class MainActivity : ComponentActivity() {
 
         // keep screen on from the player's menu or a chevron button, the window flag only holds whlie the app is in front which is the point
         val keepScreenOn by rememberPreference(com.mochyy.mochymusic.constants.KeepScreenOn, defaultValue = false)
+        // the transition styles picked in customisation, kept where the sheet and the nav graph can read them
+        val (closeAnimStyle, _) = com.mochyy.mochymusic.utils.rememberEnumPreference(
+            com.mochyy.mochymusic.constants.PlayerCloseAnimationKey,
+            defaultValue = com.mochyy.mochymusic.constants.PlayerCloseAnimation.SOFT,
+        )
+        val (pageAnimStyle, _) = com.mochyy.mochymusic.utils.rememberEnumPreference(
+            com.mochyy.mochymusic.constants.ArtistAlbumAnimationKey,
+            defaultValue = com.mochyy.mochymusic.constants.ArtistAlbumAnimation.SLIDE,
+        )
+        SideEffect {
+            com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.closeStyle = closeAnimStyle
+            com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.pageStyle = pageAnimStyle
+        }
         val rootView = androidx.compose.ui.platform.LocalView.current
         val mochyHaptics = com.mochyy.mochymusic.ui.component.rememberMochyHaptics()
         LaunchedEffect(Unit) {

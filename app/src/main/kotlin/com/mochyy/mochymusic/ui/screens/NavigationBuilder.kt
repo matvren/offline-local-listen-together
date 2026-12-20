@@ -207,13 +207,18 @@ private fun coverReturnFrom(
 private fun NavGraphBuilder.coverSourceComposable(
     route: String,
     arguments: List<androidx.navigation.NamedNavArgument> = emptyList(),
+    enterTransition: NavEnter? = null,
+    exitTransition: NavExit? = null,
+    popEnterTransition: NavEnter? = null,
+    popExitTransition: NavExit? = null,
     content: @Composable androidx.compose.animation.AnimatedContentScope.(androidx.navigation.NavBackStackEntry) -> Unit,
 ) = composable(
     route = route,
     arguments = arguments,
-    exitTransition = { libraryExitTo(initialState.id, targetState.destination.route) },
-    popEnterTransition = { coverReturnFrom(targetState.id, initialState.destination.route) },
-    popExitTransition = { fadeOut(tween(240)) },
+    enterTransition = enterTransition,
+    exitTransition = exitTransition ?: { libraryExitTo(initialState.id, targetState.destination.route) },
+    popEnterTransition = popEnterTransition ?: { coverReturnFrom(targetState.id, initialState.destination.route) },
+    popExitTransition = popExitTransition ?: { fadeOut(tween(240)) },
 ) { entry ->
     CompositionLocalProvider(LocalNavAnimatedContentScope provides this) {
         content(entry)
@@ -1003,17 +1008,17 @@ fun NavGraphBuilder.navigationBuilder(
             if (com.mochyy.mochymusic.ui.component.prepareContainerTransformEnter(coverEntryTransformKey(targetState), initialState.id, targetState.id)) {
                 EnterTransition.None
             } else {
-                fadeIn(tween(300))
+                com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.pageEnter(this)
             }
         },
-        exitTransition = { libraryExitTo(initialState.id, targetState.destination.route) ?: fadeOut(tween(200)) },
-        popEnterTransition = { coverReturnFrom(targetState.id, initialState.destination.route) ?: fadeIn(tween(300)) },
+        exitTransition = { libraryExitTo(initialState.id, targetState.destination.route) ?: com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.pageExit(this) },
+        popEnterTransition = { coverReturnFrom(targetState.id, initialState.destination.route) ?: com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.pagePopEnter(this) },
 
         popExitTransition = {
             if (com.mochyy.mochymusic.ui.component.hasContainerTransformTarget(coverEntryTransformKey(initialState), targetState.id)) {
                 ExitTransition.None
             } else {
-                coverFallbackPopExit()
+                com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.pagePopExit(this)
             }
         },
     ) {
@@ -1029,6 +1034,10 @@ fun NavGraphBuilder.navigationBuilder(
                 type = NavType.StringType
             },
         ),
+        enterTransition = { com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.pageEnter(this) },
+        exitTransition = { libraryExitTo(initialState.id, targetState.destination.route) ?: com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.pageExit(this) },
+        popEnterTransition = { coverReturnFrom(targetState.id, initialState.destination.route) ?: com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.pagePopEnter(this) },
+        popExitTransition = { com.mochyy.mochymusic.ui.utils.PlayerTransitionMotion.pagePopExit(this) },
     ) {
         ArtistScreen(navController, scrollBehavior)
     }
