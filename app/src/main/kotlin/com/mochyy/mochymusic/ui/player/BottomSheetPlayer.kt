@@ -533,7 +533,6 @@ private fun PlayerSheet(
 
     val styleDevicesLink = com.mochyy.mochymusic.ui.screens.devices.rememberDevicesLink()
     val styleOverlaySheets = com.mochyy.mochymusic.ui.component.LocalZoomOutOverlayState.current
-    val navScope = androidx.compose.runtime.rememberCoroutineScope()
     val styleActions = remember(openStudio) {
         com.mochyy.mochymusic.ui.player.styles.StyleActions(
             onOtherMenu = {
@@ -546,25 +545,16 @@ private fun PlayerSheet(
             onLyrics = { styleLyricsOpen = true },
             onExitVideoMode = { exitVideoMode.value() },
             onOpenArtist = { artistId ->
-                navScope.launch {
-                    state.collapseNow()
-                    
-                    navController.navigate("artist/$artistId")
-                }
+                state.collapseNow()
+                navController.navigate("artist/$artistId")
             },
             onOpenAlbum = { albumId ->
-                navScope.launch {
-                    state.collapseNow()
-                    
-                    navController.navigate("album/$albumId")
-                }
+                state.collapseNow()
+                navController.navigate("album/$albumId")
             },
             onOpenRoute = { route ->
-                navScope.launch {
-                    state.collapseNow()
-                    
-                    navController.navigate(route)
-                }
+                state.collapseNow()
+                navController.navigate(route)
             },
             onClose = { state.collapseSoft() },
             onQueue = { styleQueueOpen = true },
@@ -1868,18 +1858,14 @@ private fun PlayerSheet(
             com.mochyy.mochymusic.ui.player.menu.SongDetailsSheet(
                 onDismiss = { showSongDetails = false },
                 onOpenArtist = { artistId ->
-                    navScope.launch {
-                        state.collapseNow()
-                        showSongDetails = false
-                        navController.navigate("artist/$artistId")
-                    }
+                    state.collapseNow()
+                    showSongDetails = false
+                    navController.navigate("artist/$artistId")
                 },
                 onOpenAlbum = { albumId ->
-                    navScope.launch {
-                        state.collapseNow()
-                        showSongDetails = false
-                        navController.navigate("album/$albumId")
-                    }
+                    state.collapseNow()
+                    showSongDetails = false
+                    navController.navigate("album/$albumId")
                 },
             )
         }
@@ -1895,11 +1881,8 @@ private fun PlayerSheet(
                 onEqualizer = openEqualizer,
                 onSongDetails = { showSongDetails = true },
                 onOpenRoute = { route ->
-                    navScope.launch {
-                        state.collapseNow()
-                        
-                        navController.navigate(route)
-                    }
+                    state.collapseNow()
+                    navController.navigate(route)
                 },
                 onDismiss = {
                     showActionMenu = false
