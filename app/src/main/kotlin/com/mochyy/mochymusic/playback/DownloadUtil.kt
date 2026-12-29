@@ -2,16 +2,13 @@
 
 package com.mochyy.mochymusic.playback
 
+import timber.log.Timber
 import coil3.SingletonImageLoader
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
-import coil3.request.SuccessResult
-import coil3.request.allowHardware
-import coil3.toBitmap
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
 import androidx.core.content.getSystemService
 import androidx.core.net.toUri
 import androidx.media3.database.DatabaseProvider
@@ -24,24 +21,12 @@ import androidx.media3.exoplayer.offline.Download
 import androidx.media3.exoplayer.offline.DownloadManager
 import androidx.media3.exoplayer.offline.DownloadNotificationHelper
 import com.mochyy.mochymusic.utils.followAppProxy
-import com.mochyy.mochymusic.backend.CanvasBackend
 import com.mochyy.mochymusic.backend.CatalogBackend
-import com.mochyy.mochymusic.backend.CoverBackend
-import com.mochyy.mochymusic.constants.DownloadAnimatedArtistBannersKey
-import com.mochyy.mochymusic.constants.DownloadArtistBannersKey
-import com.mochyy.mochymusic.constants.DownloadArtistLogosKey
-import com.mochyy.mochymusic.constants.DownloadArtistPhotosKey
 import com.mochyy.mochymusic.constants.AudioQuality
 import com.mochyy.mochymusic.constants.DownloadQuality
 import com.mochyy.mochymusic.constants.DownloadQualityKey
 import com.mochyy.mochymusic.constants.IpVersionKey
-import com.mochyy.mochymusic.constants.DownloadAnimatedCoversKey
 import com.mochyy.mochymusic.constants.OfflineModeKey
-import com.mochyy.mochymusic.importer.LocalArtwork
-import com.mochyy.mochymusic.ui.player.findCanvas
-import com.mochyy.mochymusic.ui.player.normalizeCanvasArtistName
-import com.mochyy.mochymusic.ui.player.normalizeCanvasSongTitle
-import com.mochyy.mochymusic.ui.player.prefetchCanvasVideo
 import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.modules.SourceModules
 import com.mochyy.mochymusic.utils.dataStore
@@ -59,6 +44,7 @@ import com.mochyy.mochymusic.models.TransferBatch
 import com.mochyy.mochymusic.models.TransferItem
 import com.mochyy.mochymusic.models.TransferState
 import com.mochyy.mochymusic.models.toMediaMetadata
+import com.mochyy.mochymusic.utils.DownloadedCoverPx
 import com.mochyy.mochymusic.utils.OfflineMode
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -88,9 +74,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
-import java.io.ByteArrayOutputStream
 import java.time.LocalDateTime
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -116,7 +100,9 @@ constructor(
     // the providers each song's download already failed from, so its next try goes further down the download order
     private val failedProviders = java.util.concurrent.ConcurrentHashMap<String, Set<String>>()
 
-    // short reason shown in the download sheet when a song fails, cleared as soon as it tries again
+    // A pending retry remains part of the batch, including while backing off.
+    private val recovering = java.util.concurrent.ConcurrentHashMap<String, Download>()
+    private val recoveryAttempts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val failureReasons = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     /** Per-track stream request headers, so a cached url is replayed with its client's Origin. */
@@ -143,14 +129,9 @@ constructor(
     val batch: StateFlow<TransferBatch> = _batch.asStateFlow()
 
     // straight from the network and never through the player's cache, the cached stream is often another format than the download asks for and gluing the two made a song that played a few seconds then went silent
-    // declared before init so the startup canvas migration can read them before the rest of the class is built
-    private val extrasPrefs by lazy { appContext.getSharedPreferences("download_extras", Context.MODE_PRIVATE) }
-
-    private val backfillLock = Mutex()
-
     private val dataSourceFactory =
         ResolvingDataSource.Factory(
-            com.mochyy.mochymusic.link.LanHttpDataSource.Factory(
+            ModuleStreamFactory.downloads(com.mochyy.mochymusic.link.LanHttpDataSource.Factory(
                 OkHttpDataSource.Factory(
                     com.mochyy.mochymusic.utils.AppProxy.sharedClient.newBuilder()
                         .dns(object : Dns {
@@ -165,7 +146,7 @@ constructor(
                         })
                         .build(),
                 ),
-            ),
+            )),
         ) { dataSpec ->
             val mediaId = dataSpec.key ?: error("No media id")
 
@@ -184,6 +165,8 @@ constructor(
             moduleDownload(mediaId)?.let { found ->
                 return@Factory dataSpec.buildUpon()
                     .setUri(found.url.toUri())
+                    .setCustomData(if (com.mochyy.mochymusic.modules.security.ModuleTraffic.restricted(found.providerId))
+                        ModuleStreamFactory(found.providerId, found.url, found.headers) else null)
                     .setHttpRequestHeaders(dataSpec.httpRequestHeaders + found.headers)
                     .build()
             }
@@ -239,7 +222,7 @@ constructor(
                         id = mediaId,
                         title = playbackData.title ?: "Unknown",
                         duration = playbackData.durationSec ?: 0,
-                        thumbnailUrl = playbackData.thumbnailUrl?.resize(1200, 1200),
+                        thumbnailUrl = playbackData.thumbnailUrl?.resize(DownloadedCoverPx, DownloadedCoverPx),
                         dateDownload = now,
                         isDownloaded = false
                     )
@@ -250,7 +233,7 @@ constructor(
                 updatedSong.thumbnailUrl?.let { url ->
                     // disk-only precache so background downloads don't flood coil's ram cache with 1200 px covers
                     val request = ImageRequest.Builder(context)
-                        .data(url)
+                        .data(url.resize(DownloadedCoverPx, DownloadedCoverPx))
                         .memoryCachePolicy(CachePolicy.DISABLED)
                         .diskCachePolicy(CachePolicy.ENABLED)
                         .build()
@@ -291,6 +274,7 @@ constructor(
                     ) {
                         val id = download.request.id
                         val state = download.state
+                        if (state == Download.STATE_FAILED) recovering[id] = download else recovering.remove(id)
                         downloads.update { map ->
                             map.toMutableMap().apply {
                                 set(id, download)
@@ -309,20 +293,41 @@ constructor(
                                     failureReasons.remove(download.request.id)
                                 }
                                 Download.STATE_COMPLETED -> {
+                                    recoveryAttempts.remove(id)
                                     database.markDownloaded(download.request.id, LocalDateTime.now())
                                     recordDownloadedLength(download)
                                     moduleDownloads.remove(download.request.id)
                                     failedProviders.remove(download.request.id)
                                     failureReasons.remove(download.request.id)
                                     downloadItags.remove(download.request.id)
-                                    saveExtras(download.request.id)
+                                    saveLyrics(download.request.id)
                                 }
-                                Download.STATE_FAILED -> {
-                                    database.updateDownloadedInfo(download.request.id, false, null)
-                                    failureReasons[download.request.id] = friendlyFailureReason(finalException)
-                                    forgetStream(download.request.id)
+                                Download.STATE_FAILED -> try {
+                                    if (downloads.value[id] !== download) return@launch
+                                    database.updateDownloadedInfo(id, false, null)
+                                    val reason = friendlyFailureReason(finalException)
+                                    failureReasons[id] = appContext.getString(reason)
+                                    if (downloads.value[id] !== download) return@launch
+                                    forgetStream(id)
+                                    // Media3 already retried the original URL. Re-resolve from byte zero
+                                    // so a fresh provider cannot append another encoding to a partial file.
+                                    if (reason != R.string.lib_transfer_failed_storage &&
+                                        reason != R.string.lib_transfer_failed_unplugged &&
+                                        !id.startsWith("LOCAL_") && !OfflineMode.isOn) {
+                                        val attempt = recoveryAttempts.merge(id, 1, Int::plus) ?: 1
+                                        if (attempt <= 2) {
+                                            delay(1500L * attempt)
+                                            kotlinx.coroutines.withContext(Dispatchers.Main) {
+                                                if (recovering[id] === download && downloads.value[id] === download && !OfflineMode.isOn && !downloadManager.downloadsPaused) {
+                                                    downloadManager.addDownload(download.request)
+                                                }
+                                            }
+                                        } else recoveryAttempts.remove(id)
+                                    }
                                     // kept by R8 in release builds, unlike Timber: the reason is the only clue
                                     android.util.Log.w(LOG_TAG, "Download of ${download.request.id} failed", finalException)
+                                } finally {
+                                    recovering.remove(id, download)
                                 }
                                 Download.STATE_STOPPED,
                                 Download.STATE_REMOVING -> {
@@ -351,19 +356,27 @@ constructor(
         }
 
     init {
-        val result = mutableMapOf<String, Download>()
-        val initialStates = mutableMapOf<String, Int>()
-        // close the sqlite cursor once the initial download map is loaded
-        downloadManager.downloadIndex.getDownloads().use { cursor ->
-            while (cursor.moveToNext()) {
-                val download = cursor.download
-                result[download.request.id] = download
-                initialStates[download.request.id] = download.state
+        // load initial download index off the main thread so activity creation skips a full sqlite cursor scan
+        scope.launch(Dispatchers.IO) {
+            val result = mutableMapOf<String, Download>()
+            val initialStates = mutableMapOf<String, Int>()
+            runCatching {
+                downloadManager.downloadIndex.getDownloads().use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val download = cursor.download
+                        result[download.request.id] = download
+                        initialStates[download.request.id] = download.state
+                    }
+                }
             }
-        }
-        downloads.value = result
-        Snapshot.withMutableSnapshot {
-            downloadStates.putAll(initialStates)
+            downloads.update { live ->
+                if (live.isEmpty()) result else result + live
+            }
+            Snapshot.withMutableSnapshot {
+                for ((id, st) in initialStates) {
+                    if (id !in downloadStates) downloadStates[id] = st
+                }
+            }
         }
 
         // drop expired stream urls and stale retry state when the ui hides and nothing is downloading
@@ -379,13 +392,8 @@ constructor(
             }
         }
 
-        // earlier builds counted an animated cover as done after caching only its playlist file, so let the backfill save the video parts once more
-        migrateCanvasDoneOnce()
-
         scope.launch { followBatches() }
         scope.launch { followAutoDownloads(context) }
-        // older downloads finished before their cover, lyrics, animated cover and artist media were saved: catch them up whenever a download option is on and the packs are ready
-        scope.launch { followDownloadOptionBackfills() }
 
         // offline mode holds downloads where they are rather than failing them and they carry on when it's turned off, only then since resuming whenever offline reads off would undo downloads paused for another reason
         scope.launch {
@@ -422,6 +430,8 @@ constructor(
 
     // a cancelled or removed download drops all cached urls and failed providers so a retry starts fresh
     private fun clearRetryState(mediaId: String) {
+        recovering.remove(mediaId)
+        recoveryAttempts.remove(mediaId)
         songUrlCache.remove(mediaId)
         songStreamHeaders.remove(mediaId)
         downloadItags.remove(mediaId)
@@ -430,29 +440,77 @@ constructor(
         failureReasons.remove(mediaId)
     }
 
+    // The service owns this same manager. Wake it once, then post commands in
+    // small groups so a thousand-song playlist doesn't launch a thousand intents.
+    private var batchGeneration = 0
+
+    fun updatePlaylistDownloads(tracks: List<Pair<String, String>>, state: Int) {
+        val generation = batchGeneration
+        scope.launch(Dispatchers.Main.immediate) {
+            val remove = state == Download.STATE_COMPLETED || state == Download.STATE_DOWNLOADING
+            var submitted = 0
+            val seen = HashSet<String>()
+            for ((id, title) in tracks) {
+                if (generation != batchGeneration) break
+                if (id.startsWith("LOCAL_") || !seen.add(id)) continue
+                val existing = downloads.value[id]
+                if (remove) {
+                    if (state != Download.STATE_COMPLETED && existing?.state == Download.STATE_COMPLETED) continue
+                    recovering.remove(id)
+                    downloadManager.removeDownload(id)
+                } else {
+                    if (existing?.isUnderWay == true || existing?.state == Download.STATE_COMPLETED || recovering.containsKey(id)) continue
+                    val request = androidx.media3.exoplayer.offline.DownloadRequest.Builder(id, id.toUri())
+                        .setCustomCacheKey(id).setData(title.toByteArray()).build()
+                    if (submitted == 0) runCatching {
+                        androidx.media3.exoplayer.offline.DownloadService.start(appContext, ExoDownloadService::class.java)
+                    }.onFailure { Timber.w(it, "Could not start download service") }
+                    downloadManager.addDownload(request)
+                }
+                if (++submitted % 16 == 0) kotlinx.coroutines.yield()
+            }
+        }
+    }
+
+    fun cancelPendingRetries() {
+        batchGeneration++
+        recovering.clear()
+        recoveryAttempts.clear()
+    }
+
+    fun retryFailures(batch: TransferBatch) {
+        if (OfflineMode.isOn) return
+        val failed = batch.items.mapNotNull { item ->
+            if (item.state != TransferState.Failed || downloads.value[item.key]?.state != Download.STATE_FAILED) return@mapNotNull null
+            recoveryAttempts.remove(item.key)
+            item.key to item.title
+        }
+        updatePlaylistDownloads(failed, Download.STATE_STOPPED)
+    }
+
     // turn the raw download exception into a short reason the user can act on in the progress sheet
-    private fun friendlyFailureReason(error: Exception?): String {
-        if (OfflineMode.isOn) return appContext.getString(R.string.lib_transfer_failed_offline)
+    private fun friendlyFailureReason(error: Exception?): Int {
+        if (OfflineMode.isOn) return R.string.lib_transfer_failed_offline
         val chain = generateSequence<Throwable>(error) { it.cause }.take(6).toList()
         if (chain.any { it is java.net.UnknownHostException || it is java.net.ConnectException || it is java.net.SocketTimeoutException || it is java.net.NoRouteToHostException }) {
-            return appContext.getString(R.string.lib_transfer_failed_offline)
+            return R.string.lib_transfer_failed_offline
         }
         if (chain.any { it is HttpDataSource.InvalidResponseCodeException && it.responseCode in setOf(403, 404, 410) }) {
-            return appContext.getString(R.string.lib_transfer_failed_unavailable)
+            return R.string.lib_transfer_failed_unavailable
         }
         val msg = chain.mapNotNull { it.message?.lowercase() }.joinToString(" ")
         return when {
-            "enospc" in msg || "no space" in msg -> appContext.getString(R.string.lib_transfer_failed_storage)
-            "unplugged" in msg -> appContext.getString(R.string.lib_transfer_failed_unplugged)
-            "no source" in msg || "no provider" in msg || "essentials" in msg -> appContext.getString(R.string.lib_transfer_failed_no_source)
-            "403" in msg || "404" in msg || "410" in msg || "unavailable" in msg || "expired" in msg -> appContext.getString(R.string.lib_transfer_failed_unavailable)
-            else -> appContext.getString(R.string.lib_transfer_failed)
+            "enospc" in msg || "no space" in msg -> R.string.lib_transfer_failed_storage
+            "unplugged" in msg -> R.string.lib_transfer_failed_unplugged
+            "no source" in msg || "no provider" in msg || "essentials" in msg -> R.string.lib_transfer_failed_no_source
+            "403" in msg || "404" in msg || "410" in msg || "unavailable" in msg || "expired" in msg -> R.string.lib_transfer_failed_unavailable
+            else -> R.string.lib_transfer_failed
         }
     }
 
     /** the first module in the download order with a whole file of [mediaId]; null when youtube comes first or nothing else has it */
     private fun moduleDownload(mediaId: String): ModuleDownload? {
-        moduleDownloads[mediaId]?.let { return it }
+        moduleDownloads[mediaId]?.takeIf { sourceModules.isUsableForDownload(it.providerId) }?.let { return it }
         val song = runBlocking(Dispatchers.IO) { database.song(mediaId).first() } ?: return null
         val track = TrackQuery(
             title = song.song.title,
@@ -461,7 +519,11 @@ constructor(
             durationMs = song.song.duration.takeIf { it > 0 }?.times(1000L),
             videoId = youtubeIdOrNull(mediaId),
         )
-        val route = runBlocking(Dispatchers.IO) { sourceModules.downloadRoute(track, failedProviders[mediaId].orEmpty()) }
+        val route = runBlocking(Dispatchers.IO) {
+            if (mediaId.startsWith(com.mochyy.mochymusic.modules.web.ProviderCatalog.prefix)) {
+                sourceModules.exact(mediaId, track, download = true) ?: throw java.io.IOException("Provider download unavailable")
+            } else sourceModules.downloadRoute(track, failedProviders[mediaId].orEmpty())
+        }
         val (module, stream) = route as? SourceModules.Route.Module ?: return null
         val (mimeType, codecs) = savedFormatOf(stream.codec)
 
@@ -500,189 +562,17 @@ constructor(
     /** One lyrics lookup at a time: an album finishing downloading would otherwise ask every provider at once per song. */
     private val lyricsLock = Mutex()
 
-    // a downloaded song's extras saved with it so they're there offline: lyrics, cover, animated cover and the artists' media
-    private suspend fun saveExtras(songId: String): Boolean {
-        if (!hasInternet()) return false
-        val song = runCatching { database.song(songId).first() }.getOrNull() ?: return false
-        runCatching { saveLyrics(songId) }
-        runCatching { saveCover(song) }
-        runCatching { if (saveCanvas(song)) markCanvasDone(songId) }
-        runCatching { ArtistAssets.saveForSong(appContext, song) }
-        markExtrasDone(songId)
-        return true
-    }
-
-    private fun hasInternet(): Boolean {
-        if (OfflineMode.isOn) return false
-        return runCatching {
-            val caps = connectivityManager.getNetworkCapabilities(connectivityManager.activeNetwork) ?: return false
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        }.getOrDefault(false)
-    }
-
-    private fun extrasDone(): Set<String> = extrasPrefs.getStringSet("done", emptySet()).orEmpty()
-
-    private fun markExtrasDone(songId: String) {
-        val done = extrasDone() + songId
-        extrasPrefs.edit().putStringSet("done", done).apply()
-    }
-
-    // watches the download options and the provider packs; every time they are on and ready, old downloads are caught up
-    private suspend fun followDownloadOptionBackfills() {
-        val options = appContext.dataStore.data.map { data ->
-            listOf(
-                data[DownloadAnimatedCoversKey] ?: false,
-                data[DownloadArtistPhotosKey] ?: false,
-                data[DownloadArtistBannersKey] ?: false,
-                data[DownloadAnimatedArtistBannersKey] ?: false,
-                data[DownloadArtistLogosKey] ?: false,
-            )
-        }.distinctUntilChanged()
-        combine(options, CanvasBackend.isAvailable, CoverBackend.isAvailable) { flags, canvasReady, coverReady ->
-            Triple(flags, canvasReady, coverReady)
-        }
-            .distinctUntilChanged()
-            .collect { (flags, canvasReady, coverReady) ->
-                if (flags.none { it }) return@collect
-                scope.launch { runBackfillsWhenReady(canvasReady, coverReady) }
-            }
-    }
-
-    private suspend fun runBackfillsWhenReady(canvasReady: Boolean, coverReady: Boolean) {
-        if (!backfillLock.tryLock()) return
-        try {
-            if (!hasInternet()) return
-            // the packs can still be starting when the app opens; their providers must be published before they are asked
-            if (!canvasReady) withTimeoutOrNull(20_000L) { CanvasBackend.isAvailable.first { it } }
-            if (!coverReady) withTimeoutOrNull(20_000L) { CoverBackend.isAvailable.first { it } }
-            if (!hasInternet()) return
-            runCatching { backfillExtras() }
-            runCatching { backfillAnimatedCovers() }
-            runCatching { backfillArtistAssets() }
-        } finally {
-            backfillLock.unlock()
-        }
-    }
-
-    // catches up songs downloaded before this version saved their extras, a few at a time so startup stays light
-    private suspend fun backfillExtras() {
-        if (!hasInternet()) return
-        val done = extrasDone()
-        val completed = downloads.value.values.filter { it.state == Download.STATE_COMPLETED }.map { it.request.id }
-        var count = 0
-        for (id in completed) {
-            if (id in done || count >= 25) continue
-            if (!saveExtras(id)) break
-            count++
-        }
-    }
-
-    private fun migrateCanvasDoneOnce() {
-        val prefs = extrasPrefs
-        if (!prefs.getBoolean("canvas_full_v1", false)) {
-            prefs.edit().putStringSet("canvas_done", emptySet()).putBoolean("canvas_full_v1", true).apply()
-        }
-        // earlier builds saved only the first quality of an HLS canvas, so let the backfill save every quality once more
-        if (!prefs.getBoolean("canvas_all_v2", false)) {
-            prefs.edit().putStringSet("canvas_done", emptySet()).putBoolean("canvas_all_v2", true).apply()
-        }
-    }
-
-    private fun canvasDone(): Set<String> = extrasPrefs.getStringSet("canvas_done", emptySet()).orEmpty()
-
-    private fun markCanvasDone(songId: String) {
-        extrasPrefs.edit().putStringSet("canvas_done", canvasDone() + songId).apply()
-    }
-
-    // catches up animated covers for old downloads when the animated covers download option is turned on
-    private suspend fun backfillAnimatedCovers() {
-        if (!hasInternet()) return
-        if (!(appContext.dataStore.data.first()[DownloadAnimatedCoversKey] ?: false)) return
-        val done = canvasDone()
-        val completed = downloads.value.values.filter { it.state == Download.STATE_COMPLETED }.map { it.request.id }
-        var count = 0
-        for (id in completed) {
-            if (id in done || count >= 25) continue
-            val song = runCatching { database.song(id).first() }.getOrNull() ?: continue
-            if (runCatching { saveCanvas(song) }.getOrDefault(false)) {
-                markCanvasDone(id)
-                count++
-            }
-        }
-    }
-
-    // catches up artist photos, banners, animated banners and logos for old downloads, a few songs per launch
-    private suspend fun backfillArtistAssets() {
-        if (!hasInternet()) return
-        val completed = downloads.value.values.filter { it.state == Download.STATE_COMPLETED }.map { it.request.id }
-        var count = 0
-        for (id in completed) {
-            if (count >= 25) break
-            val song = runCatching { database.song(id).first() }.getOrNull() ?: continue
-            val pending = runCatching { ArtistAssets.hasPending(appContext, song) }.getOrDefault(false)
-            if (!pending) continue
-            runCatching { ArtistAssets.saveForSong(appContext, song) }
-            count++
-        }
-    }
-
-    // a downloaded song's lyrics saved with it so they're there offline; an old miss is asked again now that it is downloaded
+    // a downloaded song's lyrics saved with it so they're there offline, a song that already has lyrics keeps them and one no source had is asked again only after a week
     private suspend fun saveLyrics(songId: String) {
         if (OfflineMode.isOn) return
         lyricsLock.withLock {
             val stored = database.lyrics(songId).first()
-            if (stored != null && stored.lyrics != LyricsEntity.LYRICS_NOT_FOUND && stored.stillStands()) return
+            if (stored?.stillStands() == true) return
             val song = database.song(songId).first() ?: return
             val found = runCatching { lyricsHelper.getLyrics(song.toMediaMetadata()) }.getOrNull() ?: return
             if (!LyricsHelper.shouldCache(found)) return
             database.query { upsert(LyricsEntity.fromLookup(songId, found.lyrics, found.provider)) }
         }
-    }
-
-    // a downloaded song's cover saved as a local file, so every screen shows it offline at any size
-    private suspend fun saveCover(song: com.mochyy.mochymusic.db.entities.Song) {
-        val source = song.song.thumbnailUrl?.takeIf { it.isNotBlank() } ?: return
-        if (source.startsWith("file://")) return
-        val bytes = kotlinx.coroutines.withContext(Dispatchers.IO) {
-            runCatching {
-                val request = ImageRequest.Builder(appContext)
-                    .data(source)
-                    .size(1200, 1200)
-                    .allowHardware(false)
-                    .build()
-                val result = SingletonImageLoader.get(appContext).execute(request) as? SuccessResult ?: return@runCatching null
-                val bitmap = result.image.toBitmap()
-                val out = ByteArrayOutputStream()
-                bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
-                out.toByteArray()
-            }.getOrNull()
-        } ?: return
-        val saved = LocalArtwork.save(appContext, bytes) ?: return
-        database.query { update(song.song.copy(thumbnailUrl = saved)) }
-    }
-
-    // a downloaded song's animated cover looked up and its whole video kept in the player's canvas cache, when the download option is on
-    private suspend fun saveCanvas(song: com.mochyy.mochymusic.db.entities.Song): Boolean {
-        if (OfflineMode.isOn) return false
-        val data = appContext.dataStore.data.first()
-        val autoDownload = data[DownloadAnimatedCoversKey] ?: false
-        if (!autoDownload) return false
-        // the pack can still be starting; wait a little for the canvas providers
-        if (CanvasBackend.providers.isEmpty()) {
-            withTimeoutOrNull(15_000L) { CanvasBackend.isAvailable.first { it } }
-        }
-        if (CanvasBackend.providers.isEmpty()) return false
-        val title = normalizeCanvasSongTitle(song.song.title)
-        val artist = normalizeCanvasArtistName(song.artists.firstOrNull()?.name.orEmpty())
-        if (title.length < 2 || artist.length < 2) return false
-        val found = runCatching {
-            withTimeoutOrNull(25_000L) {
-                findCanvas(appContext, title, artist, durationSec = song.song.duration.takeIf { it > 0 }, refreshMiss = true)
-            }
-        }.getOrNull() ?: return false
-        // only count it as downloaded when the video bytes really landed in the cache
-        return runCatching { prefetchCanvasVideo(appContext, found) }.getOrDefault(false)
     }
 
     // the downloaded file's real size into the song's format record, playback checks the download holds the whoel song against that size and a flac is several times the size youtube's stream was recorded at
@@ -702,27 +592,31 @@ constructor(
     // polls active download progress only while a ui screen is actually observing _batch, avoiding 500 ms main-thread hops in background
     private suspend fun followBatches() {
         while (true) {
-            downloads.first { map -> map.values.any { it.isUnderWay } }
-            val ids = LinkedHashSet<String>()
+            val initial = downloads.first { map -> map.values.any { it.isUnderWay } }
+            val ids = initial.values.filter { it.isUnderWay }.mapTo(LinkedHashSet()) { it.request.id }
             val songs = HashMap<String, com.mochyy.mochymusic.db.entities.Song?>()
             while (true) {
                 if (_batch.subscriptionCount.value == 0) {
                     _batch.subscriptionCount.first { it > 0 }
-                    if (downloads.value.values.none { it.isUnderWay }) break
                 }
                 // the manager may only be read on the thread it was made on
                 val running = kotlinx.coroutines.withContext(Dispatchers.Main) {
                     downloadManager.currentDownloads.filter { it.isUnderWay }
                 }
-                running.forEach { ids += it.request.id }
+                val byId = running.associateBy { it.request.id }
+                ids.addAll(byId.keys)
+                ids.addAll(recovering.keys)
                 val known = downloads.value
                 // cancelled or deleted part way: it leaves the batch rather than showing as failed
                 ids.retainAll { id -> known[id]?.state.let { it != null && it != Download.STATE_REMOVING } }
-                ids.forEach { id -> if (id !in songs) songs[id] = database.song(id).first() }
+                ids.filterNot(songs::containsKey).chunked(500).forEach { chunk ->
+                    val loaded = database.getSongsByIds(chunk).associateBy { it.id }
+                    chunk.forEach { id -> songs[id] = loaded[id] }
+                }
                 _batch.value = TransferBatch(
-                    ids.map { id -> transferItem(id, running.firstOrNull { it.request.id == id } ?: known[id], songs[id]) },
+                    ids.map { id -> transferItem(id, byId[id] ?: known[id], songs[id]) },
                 )
-                if (running.isEmpty()) break
+                if (running.isEmpty() && recovering.isEmpty()) break
                 delay(500)
             }
             // a batch that ended on an out-of-date entry in downloads can't spin this loop
@@ -782,6 +676,7 @@ constructor(
                 Download.STATE_COMPLETED -> TransferState.Done
                 Download.STATE_DOWNLOADING -> TransferState.Running
                 Download.STATE_QUEUED, Download.STATE_RESTARTING -> TransferState.Waiting
+                Download.STATE_FAILED -> if (recovering.containsKey(id)) TransferState.Waiting else TransferState.Failed
                 else -> TransferState.Failed
             },
             // unknown until the server says how big the file is

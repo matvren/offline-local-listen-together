@@ -132,11 +132,13 @@ class Together @Inject constructor(
             reply = request("POST", "$server/l2g/rooms", body, official, roomPassword)
         }
         val made = when (reply) {
-            is HttpReply.Ok -> json.parseToJsonElement(reply.body).jsonObject
+            is HttpReply.Ok -> runCatching { json.parseToJsonElement(reply.body).jsonObject }.getOrNull() ?: return RoomProblem.Refused("server")
             is HttpReply.Refused -> return RoomProblem.Refused(reply.code)
             HttpReply.Offline -> return RoomProblem.Offline
         }
-        enter(server, official, made.string("code")!!, made.string("socket")!!, made.string("hostKey"), roomPassword, size, roomBased)
+        val code = made.string("code") ?: return RoomProblem.Refused("server")
+        val wsUrl = made.string("socket") ?: return RoomProblem.Refused("server")
+        enter(server, official, code, wsUrl, made.string("hostKey"), roomPassword, size, roomBased)
         return null
     }
 
@@ -149,7 +151,7 @@ class Together @Inject constructor(
             reply = request("GET", "$server/l2g/rooms/$code", null, official, roomPassword)
         }
         val info = when (reply) {
-            is HttpReply.Ok -> json.parseToJsonElement(reply.body).jsonObject
+            is HttpReply.Ok -> runCatching { json.parseToJsonElement(reply.body).jsonObject }.getOrNull() ?: return RoomProblem.Refused("server")
             is HttpReply.Refused -> return RoomProblem.Refused(reply.code)
             HttpReply.Offline -> return RoomProblem.Offline
         }
@@ -164,7 +166,7 @@ class Together @Inject constructor(
         close()
         val code = (0 until 6).joinToString("") { Random.nextInt(10).toString() }
         val key = (0 until 16).joinToString("") { "%02x".format(Random.nextInt(256)) }
-        val room = com.mochyy.mochymusic.together.local.LocalRoom(code, key, size, roomBased, now = SystemClock::elapsedRealtime, onEnd = { scope.launch { stopHosting() } })
+        val room = com.mochyy.mochymusic.together.local.LocalRoom(code, key, size, roomBased, now = SystemClock::elapsedRealtime, onEnd = { scope.launch { stopHosting() } }, guestName = context.getString(R.string.ui_account_guest))
         val server = com.mochyy.mochymusic.together.local.LocalSocketServer(room, context)
         val port = withContext(Dispatchers.IO) { runCatching { server.start() }.getOrNull() } ?: return RoomProblem.Offline
         com.mochyy.mochymusic.together.local.RoomSongs.hosting(code, port)
@@ -471,7 +473,7 @@ class Together @Inject constructor(
             socket = com.mochyy.mochymusic.together.local.LocalSocketClient(
                 target.first, target.second, current.code,
                 onOpen = { scope.launch { sayHello() } },
-                onMessage = { message -> scope.launch { receive(message) } },
+                onMessage = { message -> scope.launch { safeReceive(message) } },
                 onDrop = { _, _ -> scope.launch { dropped() } },
             ).also { it.open() }
             return
@@ -502,7 +504,7 @@ class Together @Inject constructor(
         socket = RoomSocket(
             client, url, headers,
             onOpen = { scope.launch { sayHello() } },
-            onMessage = { message -> scope.launch { receive(message) } },
+            onMessage = { message -> scope.launch { safeReceive(message) } },
             onDrop = { code, reason ->
                 scope.launch {
                     if (code == 403 && reason == OfficialApp.UnofficialCode) {
@@ -540,6 +542,11 @@ class Together @Inject constructor(
             hostKey?.let { put("hostKey", it) }
             current.memberId?.let { put("memberId", it) }
         })
+    }
+
+    // a server sending something this version can't read skips that message instead of crashing the app
+    private fun safeReceive(message: JsonObject) {
+        runCatching { receive(message) }.onFailure { timber.log.Timber.tag("Together").w(it, "skipped a room message it couldn't read") }
     }
 
     private fun receive(message: JsonObject) {

@@ -10,11 +10,11 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import com.mochyy.mochymusic.ui.motion.spring
+import com.mochyy.mochymusic.ui.motion.tween
 import com.mochyy.mochymusic.ui.theme.RoundedCornerShape
 import com.mochyy.mochymusic.ui.utils.SnapLayoutInfoProvider
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -41,6 +41,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberOverscrollEffect
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -121,6 +122,7 @@ import com.mochyy.mochymusic.ui.menu.YouTubeSongMenu
 import com.mochyy.mochymusic.ui.screens.settings.importsync.rememberYouTubeSignedIn
 import com.mochyy.mochymusic.ui.theme.rememberCoverThemeColor
 import com.mochyy.mochymusic.ui.utils.backToMain
+import com.mochyy.mochymusic.ui.utils.pulledDown
 import com.mochyy.mochymusic.ui.utils.resize
 import com.mochyy.mochymusic.utils.ArtistVideos
 import com.mochyy.mochymusic.utils.makeTimeString
@@ -194,8 +196,6 @@ fun ArtistScreen(
     val libraryArtist by viewModel.libraryArtist.collectAsState()
     val librarySongs by viewModel.librarySongs.collectAsState()
     val libraryAlbums by viewModel.libraryAlbums.collectAsState()
-    val downloadedSongs by viewModel.downloadedSongs.collectAsState()
-    val offline by com.mochyy.mochymusic.utils.OfflineMode.isOnFlow.collectAsState()
 
     val hideExplicit by rememberPreference(key = HideExplicitKey, defaultValue = false)
     val showArtistDescription by rememberPreference(key = ShowArtistDescriptionKey, defaultValue = true)
@@ -209,20 +209,13 @@ fun ArtistScreen(
     val name = header?.name ?: page?.artist?.title ?: libraryArtist?.artist?.name.orEmpty()
     val photo = page?.artist?.thumbnail ?: libraryArtist?.artist?.thumbnailUrl
     val appleStill = apple?.previewFrameUrl?.let { appleArtworkUrl(it, 1200, 1200) }
-    // the downloaded copy saved on this phone wins over Apple's link, which cannot load offline
-    val savedBanner = header?.bannerUrl?.takeIf { it.startsWith("file:") }
-    // the banner's still: the downloaded copy, Apple's frame, or whatever the header picked
-    val bannerStill = savedBanner ?: appleStill ?: header?.bannerUrl
-    // the picture under the banner is the saved photo when there is one, so the banner still shows offline
-    val savedPhoto = header?.avatarUrl?.takeIf { it.startsWith("file:") }
-    val bannerPhoto = savedPhoto ?: photo?.resize(800, 800)
     val shelves = remember(page) { page?.let { ArtistShelves(it.sections) } }
     val showsBio by viewModel.showsBio.collectAsState()
     val bio = if (!showsBio) null else page?.description?.takeIf { it.isNotBlank() } ?: apple?.bio?.takeIf { it.isNotBlank() }
     val isLocalArtist = libraryArtist?.artist?.isLocal == true
 
-    // the colour comes off the banner: Apple's frame or the saved copy once it's there, the photo until then
-    val themeColor by rememberCoverThemeColor(bannerStill ?: photo?.resize(544, 544))
+    // the colour comes off the banner: Apple's frame once it's there, the photo until then
+    val themeColor by rememberCoverThemeColor(appleStill ?: photo?.resize(544, 544))
     val background = animateColorAsState(
         targetValue = themeColor ?: MaterialTheme.colorScheme.background,
         animationSpec = tween(600),
@@ -291,14 +284,6 @@ fun ArtistScreen(
 
     fun playTopSongs() {
         coroutineScope.launch {
-            // offline the play button plays what is saved on this phone
-            if (offline) {
-                val songs = downloadedSongs.ifEmpty { librarySongs }
-                if (songs.isNotEmpty()) {
-                    playerConnection.playQueue(ListQueue(title = name, items = songs.map { it.toMediaItem() }))
-                }
-                return@launch
-            }
             val top = if (page != null) viewModel.topSongs() else emptyList()
             when {
                 top.isNotEmpty() -> playerConnection.playQueue(
@@ -364,15 +349,17 @@ fun ArtistScreen(
                 .fillMaxSize()
                 .glassRoot(glassState, isActive = { morph.value > 0.01f })
         ) {
+            val edge = rememberOverscrollEffect()
             ArtistBanner(
-                photoUrl = bannerPhoto,
-                stillUrl = bannerStill,
+                photoUrl = photo?.resize(800, 800),
+                stillUrl = appleStill,
                 motionUrl = header?.motionUrl?.takeIf { opened && showBackgroundVideo },
                 playMotion = { opened && atRest && !obscured.value },
                 edgeBlur = edgeBlur,
                 height = bannerHeight,
                 scrollProgress = { scrollProgress.value },
                 background = background,
+                pulled = { edge.pulledDown() },
             )
 
             val screenWidth = with(androidx.compose.ui.platform.LocalDensity.current) {
@@ -382,6 +369,7 @@ fun ArtistScreen(
                 LazyColumn(
                     state = lazyListState,
                     contentPadding = LocalPlayerAwareWindowInsets.current.only(WindowInsetsSides.Bottom).asPaddingValues(),
+                    overscrollEffect = edge,
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     item(key = "header", contentType = "header") {
@@ -437,7 +425,7 @@ fun ArtistScreen(
                         }
                     }
 
-                    if (!offline) item(key = "release", contentType = "release") {
+                    item(key = "release", contentType = "release") {
                         val releaseAlbum = release?.album
                         val releaseSong = release?.song
                         val nowPlaying = mediaMetadataState.value
@@ -476,7 +464,7 @@ fun ArtistScreen(
                         )
                     }
 
-                    if (page == null && !isLocalArtist && !offline) {
+                    if (page == null && !isLocalArtist) {
                         item(key = "loading", contentType = "loading") {
                             if (loadFailed) {
                                 ArtistRetry(onRetry = viewModel::fetchArtistsFromYTM)
@@ -488,7 +476,7 @@ fun ArtistScreen(
                         }
                     }
 
-                    if (shelves != null && !offline) {
+                    if (shelves != null) {
                         artistShelves(
                             shelves = shelves,
                             shelfTitles = shelfTitles,
@@ -546,7 +534,7 @@ fun ArtistScreen(
 
                     // the songs and albums of theirs you've saved, which the old page kept behind a button
                     val savedSongs = if (hideExplicit) librarySongs.filter { !it.song.explicit } else librarySongs
-                    if (savedSongs.isNotEmpty() && !offline) {
+                    if (savedSongs.isNotEmpty()) {
                         librarySection(
                             songs = savedSongs,
                             albums = libraryAlbums,
@@ -575,31 +563,6 @@ fun ArtistScreen(
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 menuState.show {
                                     AlbumMenu(originalAlbum = album, navController = navController, onDismiss = menuState::dismiss)
-                                }
-                            },
-                        )
-                    }
-
-                    // offline the page shows only what can play: this artist's downloaded songs
-                    if (offline) {
-                        val downloadedShown = if (hideExplicit) downloadedSongs.filter { !it.song.explicit } else downloadedSongs
-                        downloadedSection(
-                            songs = downloadedShown,
-                            mediaMetadataId = playingSongId,
-                            isPlaying = isPlayingNow,
-                            onPlay = { index ->
-                                val song = downloadedShown[index]
-                                if (song.id == mediaMetadataState.value?.id) {
-                                    playerConnection.togglePlayPause()
-                                } else {
-                                    playerConnection.playQueue(
-                                        ListQueue(title = name, items = downloadedShown.map { it.toMediaItem() }, startIndex = index)
-                                    )
-                                }
-                            },
-                            onSongMenu = { song ->
-                                menuState.show {
-                                    SongMenu(originalSong = song, navController = navController, onDismiss = menuState::dismiss)
                                 }
                             },
                         )
@@ -915,49 +878,6 @@ private fun LazyListScope.videoShelf(
                 )
             }
         }
-    }
-}
-
-// the artist's downloaded songs while offline, every one of them in a plain list
-private fun LazyListScope.downloadedSection(
-    songs: List<Song>,
-    mediaMetadataId: () -> String?,
-    isPlaying: () -> Boolean,
-    onPlay: (Int) -> Unit,
-    onSongMenu: (Song) -> Unit,
-) {
-    item(key = "downloaded_title", contentType = "shelf_title") {
-        ArtistShelfTitle(
-            title = stringResource(R.string.downloaded_songs),
-            modifier = Modifier.padding(top = 30.dp, bottom = 2.dp),
-        )
-    }
-    if (songs.isEmpty()) {
-        item(key = "downloaded_empty", contentType = "empty") {
-            Text(
-                text = stringResource(R.string.artist_no_downloaded_songs),
-                style = PlaylistStatsStyle,
-                color = Color.White.copy(alpha = 0.7f),
-                modifier = Modifier.padding(horizontal = PlaylistInset, vertical = 14.dp),
-            )
-        }
-        return
-    }
-    items(items = songs.withIndex().toList(), key = { "downloaded_${it.value.id}" }, contentType = { "track" }) { (index, song) ->
-        PlaylistTrackRow(
-            thumbnailUrl = song.song.thumbnailUrl,
-            songId = song.id,
-            title = song.song.title,
-            subtitle = listOfNotNull(
-                song.album?.title,
-                makeTimeString(song.song.duration * 1000L),
-            ).joinToString(" · "),
-            isActive = song.id == mediaMetadataId(),
-            isPlaying = song.id == mediaMetadataId() && isPlaying(),
-            onClick = { onPlay(index) },
-            onLongClick = { onSongMenu(song) },
-            onMenuClick = { onSongMenu(song) },
-        )
     }
 }
 

@@ -4,7 +4,7 @@ package com.mochyy.mochymusic.ui.player
 
 import android.content.Context
 import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import androidx.core.content.getSystemService
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.setValue
@@ -17,7 +17,6 @@ import com.mochyy.mochymusic.modules.graph.GraphMigration
 import com.mochyy.mochymusic.modules.graph.Slot
 import com.mochyy.mochymusic.modules.graph.SlotItems
 import com.mochyy.mochymusic.constants.KeepCanvasesKey
-import com.mochyy.mochymusic.constants.DownloadAnimatedCoversKey
 import com.mochyy.mochymusic.constants.SpotifyCanvasKey
 import com.mochyy.mochymusic.extensions.toEnum
 import com.mochyy.mochymusic.module.TrackQuery
@@ -26,7 +25,9 @@ import com.mochyy.mochymusic.utils.DataSaver
 import com.mochyy.mochymusic.utils.dataStore
 import com.mochyy.mochymusic.utils.get
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 object PlayerCanvasPlayback {
     var playingSide by mutableIntStateOf(0)
@@ -106,26 +107,14 @@ internal suspend fun findCanvas(
     album: String? = null,
     storefront: String = "us",
     durationSec: Int? = null,
-    // a known miss is skipped for a while, but a download asks again even when a past play saw none
-    refreshMiss: Boolean = false,
 ): CanvasArtwork? {
     if (CanvasBackend.providers.isEmpty()) return null
     val orderKeys = canvasSources(context).takeIf { it.isNotEmpty() } ?: return null
     val spotify = SlotItems.CanvasSpotify in orderKeys
-    val keepCanvas = context.dataStore.get(KeepCanvasesKey, true) || context.dataStore.get(DownloadAnimatedCoversKey, false)
-    val key = if (keepCanvas) {
+    val key = if (context.dataStore.get(KeepCanvasesKey, true)) {
         CanvasLookupStore.keyFor(orderKeys.joinToString("-"), storefront, title, artist, album, durationSec)
     } else null
-    if (key != null) {
-        val known = CanvasLookupStore.find(context, key)
-        if (known?.artwork != null) return known.artwork
-        if (known != null && !refreshMiss) {
-            // offline a saved cover for the same song still plays even if the lookup key changed
-            CanvasLookupStore.findAny(context, title, artist)?.let { return it }
-            return null
-        }
-    }
-    CanvasLookupStore.findAny(context, title, artist)?.let { return it }
+    if (key != null) CanvasLookupStore.find(context, key)?.let { return it.artwork }
     val query = TrackQuery(
         title = title,
         artists = listOf(artist).filter { it.isNotBlank() },
@@ -144,40 +133,63 @@ internal suspend fun findCanvas(
     return found
 }
 
-/** true when an animated cover must stay still: Wi-Fi only is on and the phone is on mobile data, or data saver is on; offline the saved copy still plays */
-internal fun canvasBlockedByNetwork(context: Context, wifiOnly: Boolean): Boolean {
-    val manager = runCatching { context.getSystemService(ConnectivityManager::class.java) }.getOrNull() ?: return false
-    val caps = runCatching { manager.getNetworkCapabilities(manager.activeNetwork) }.getOrNull() ?: return false
-    // no internet connection: the saved or downloaded cover is local, so network switches don't apply
-    if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return false
-    if (wifiOnly && runCatching { manager.isActiveNetworkMetered }.getOrDefault(false)) return true
-    return DataSaver.isActive(context)
+// check the connection once off the ui thread before either a saved url or a fresh lookup can start a video
+internal suspend fun findPlaybackCanvas(
+    context: Context,
+    mediaId: String,
+    title: String,
+    artist: String,
+    wifiOnly: Boolean,
+    durationSec: Int? = null,
+    album: String? = null,
+    home: Boolean = false,
+    settleMillis: Long = 0L,
+): CanvasArtwork? = withContext(Dispatchers.IO) {
+    val cached = CanvasArtworkPlaybackCache.get(mediaId)
+    if (cached == null && CanvasBackend.providers.isEmpty()) return@withContext null
+    val metered = context.getSystemService<ConnectivityManager>()?.isActiveNetworkMetered == true
+    if ((wifiOnly && metered) || DataSaver.isActive(metered)) return@withContext null
+    if (cached != null) return@withContext cached
+    if (settleMillis > 0L) {
+        // wait only for a new lookup, another surface may have found it while the song settled
+        delay(settleMillis)
+        CanvasArtworkPlaybackCache.get(mediaId)?.let { return@withContext it }
+    }
+
+    val cleanTitle = normalizeCanvasSongTitle(title)
+    val cleanArtist = normalizeCanvasArtistName(artist)
+    // home also matches single letter names and looks up the album in the local store
+    val minLength = if (home) 1 else 2
+    if (cleanTitle.length < minLength || cleanArtist.length < minLength) return@withContext null
+    val storefront = if (home) Locale.getDefault().country.takeIf { it.length == 2 }?.lowercase(Locale.ROOT) ?: "us" else "us"
+    findCanvas(context, cleanTitle, cleanArtist, album, storefront, durationSec)?.also { CanvasArtworkPlaybackCache.put(mediaId, it) }
 }
 
-internal suspend fun findCanvasCached(context: Context, mediaId: String, title: String, artist: String, durationSec: Int?): CanvasArtwork? {
-    CanvasArtworkPlaybackCache.get(mediaId)?.let { return it }
-    if (CanvasBackend.providers.isEmpty()) return null
-    val (cleanTitle, cleanArtist) = withContext(Dispatchers.Default) { normalizeCanvasSongTitle(title) to normalizeCanvasArtistName(artist) }
-    if (cleanTitle.length < 2 || cleanArtist.length < 2) return null
-    return findCanvas(context, cleanTitle, cleanArtist, durationSec = durationSec)?.also { CanvasArtworkPlaybackCache.put(mediaId, it) }
+private object CanvasPatterns {
+    val Brackets = Regex("\\s*\\[[^]]*]")
+    val FeaturedArtists = Regex("\\s*\\((?:feat\\.?|ft\\.?|featuring|with)\\b[^)]*\\)", RegexOption.IGNORE_CASE)
+    val ParenthesizedVersion = Regex("\\s*\\((?:official\\s*)?(?:music\\s*)?(?:video|mv|lyrics?|audio|visualizer|live|remaster(?:ed)?|version|edit|mix|remix)[^)]*\\)", RegexOption.IGNORE_CASE)
+    val VersionSuffix = Regex("\\s*-\\s*(?:official\\s*)?(?:music\\s*)?(?:video|mv|lyrics?|audio|visualizer|live|remaster(?:ed)?|version|edit|mix|remix)\\b.*$", RegexOption.IGNORE_CASE)
+    val Spaces = Regex("\\s+")
+    val ArtistSeparator = Regex("(?:\\s*,\\s*|\\s*&\\s*|\\s+×\\s+|\\s+x\\s+|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bwith\\b)", RegexOption.IGNORE_CASE)
 }
 
 internal fun normalizeCanvasSongTitle(raw: String): String {
     val stripped = raw
-        .replace(Regex("\\s*\\[[^]]*]"), "")
-        .replace(Regex("\\s*\\((?:feat\\.?|ft\\.?|featuring|with)\\b[^)]*\\)", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("\\s*\\((?:official\\s*)?(?:music\\s*)?(?:video|mv|lyrics?|audio|visualizer|live|remaster(?:ed)?|version|edit|mix|remix)[^)]*\\)", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("\\s*-\\s*(?:official\\s*)?(?:music\\s*)?(?:video|mv|lyrics?|audio|visualizer|live|remaster(?:ed)?|version|edit|mix|remix)\\b.*$", RegexOption.IGNORE_CASE), "")
-        .replace(Regex("\\s+"), " ")
+        .replace(CanvasPatterns.Brackets, "")
+        .replace(CanvasPatterns.FeaturedArtists, "")
+        .replace(CanvasPatterns.ParenthesizedVersion, "")
+        .replace(CanvasPatterns.VersionSuffix, "")
+        .replace(CanvasPatterns.Spaces, " ")
         .trim()
-    return stripped.trim('-').replace(Regex("\\s+"), " ").trim()
+    return stripped.trim('-').replace(CanvasPatterns.Spaces, " ").trim()
 }
 
 internal fun normalizeCanvasArtistName(raw: String): String {
     val first = raw
-        .split(Regex("(?:\\s*,\\s*|\\s*&\\s*|\\s+×\\s+|\\s+x\\s+|\\bfeat\\.?\\b|\\bft\\.?\\b|\\bfeaturing\\b|\\bwith\\b)", RegexOption.IGNORE_CASE), limit = 2)
+        .split(CanvasPatterns.ArtistSeparator, limit = 2)
         .firstOrNull().orEmpty()
-    return first.replace(Regex("\\s+"), " ").trim()
+    return first.replace(CanvasPatterns.Spaces, " ").trim()
 }
 
 // apple now bakes .jpg into some templates (artist name logos), and a jpg logo comes back on a white box instead of see-through

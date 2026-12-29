@@ -49,6 +49,8 @@ internal class TogetherPlayback(private val together: Together, private val scop
     private var loadingTrackId: String? = null
     private var loadingStartedAt = 0L
     private var pendingWelcome: RoomPlayState? = null
+    // suggestions already queued; the server resends the rest of the list after each unsuggest
+    private val takenSuggestions = mutableSetOf<String>()
     private val pendingSuggestions = mutableListOf<RoomSuggestion>()
     private var latency = OutputLatency()
     // a guest who pressed pause stays paused until the host changes the song or plays again
@@ -214,6 +216,8 @@ internal class TogetherPlayback(private val together: Together, private val scop
         loadingTrackId = null
         loadingStartedAt = 0L
         pendingWelcome = null
+        takenSuggestions.clear()
+        pendingSuggestions.clear()
         guestPaused = false
         lastRoomPlaying = null
         lastRoomRev = null
@@ -395,7 +399,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
         // guests warm the next song while this one plays, so the switch doesn't wait on the network
         val id = track?.yt ?: return
         if (together.room.value?.local == true) return
-        if (!isHost) connection?.service?.warmRoomNext(id)
+        if (!isHost) connection?.service?.preloader?.preloadForRoom(id)
     }
 
     // clears guest drift nudging when host control is transferred to this phone
@@ -428,6 +432,7 @@ internal class TogetherPlayback(private val together: Together, private val scop
             return
         }
         for (item in items.asReversed()) {
+            if (!takenSuggestions.add(item.id)) continue
             mediaItemOf(item.track, suggestedBy = item.byName)?.let { conn.playNext(listOf(it)) }
             together.send(buildJsonObject {
                 put("t", "unsuggest")

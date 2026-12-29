@@ -74,7 +74,6 @@ fun HistoryScreen(
     val isPlaying by playerConnection.isEffectivelyPlaying.collectAsState()
     val mediaMetadata by playerConnection.mediaMetadata.collectAsState()
     val queueTitle by playerConnection.queueTitle.collectAsState()
-    val queueItems by playerConnection.queueItems.collectAsState()
 
 
     val title = stringResource(R.string.history)
@@ -125,7 +124,7 @@ fun HistoryScreen(
         onShuffleClick = { playFrom(null, shuffled = true) },
         query = query,
         onQueryChange = { query = it },
-        searchPlaceholder = "Find something you played",
+        searchPlaceholder = stringResource(R.string.ui_search_history),
         onBackClick = { navController.navigateUp() },
         onBackLongClick = { navController.backToMain() },
     ) {

@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import androidx.palette.graphics.Palette
 import com.materialkolor.PaletteStyle
 import com.materialkolor.dynamiccolor.ColorSpec
@@ -36,55 +37,50 @@ val DefaultThemeColor = Color(0xFF8E8E8E)
 // mochy renders dark only, the light palette was never finished since large parts of the ui hardcode white text and dark glass so on a light mode phone the app looked broken rather than light, pinned here as one switch instead of being decided at every call site
 const val ForceDarkTheme = true
 
+// hoisted base palettes keep color scheme reference stability across recompositions
+private val DarkBaseColorScheme = darkColorScheme(
+    primary = Color(0xFFE0E0E0),
+    onPrimary = Color.Black,
+    primaryContainer = Color(0xFF333333),
+    onPrimaryContainer = Color.White,
+    secondary = Color(0xFFB0B0B0),
+    onSecondary = Color.Black,
+    secondaryContainer = Color(0xFF2C2C2C),
+    onSecondaryContainer = Color.White,
+    background = Color.Black,
+    onBackground = Color.White,
+    surface = Color.Black,
+    onSurface = Color.White,
+    surfaceVariant = Color(0xFF1A1A1A),
+    onSurfaceVariant = Color.White,
+    surfaceTint = Color.Black,
+)
+
+private val LightBaseColorScheme = lightColorScheme(
+    primary = Color.Black,
+    onPrimary = Color.White,
+    primaryContainer = Color(0xFFE0E0E0),
+    onPrimaryContainer = Color.Black,
+    secondary = Color(0xFF333333),
+    onSecondary = Color.White,
+    secondaryContainer = Color(0xFFCCCCCC),
+    onSecondaryContainer = Color.Black,
+    background = Color.White,
+    onBackground = Color.Black,
+    surface = Color.White,
+    onSurface = Color.Black,
+    surfaceVariant = Color(0xFFF0F0F0),
+    onSurfaceVariant = Color.Black,
+    surfaceTint = Color.White,
+)
+
 @Composable
 fun MochyTheme(
     darkTheme: Boolean = ForceDarkTheme,
     pureBlack: Boolean = false,
     content: @Composable () -> Unit,
 ) {
-    val context = LocalContext.current
-
-    // dynamic material you colour is deliberately not used since the app ships its own palette, the branch is gone rather than dead but present because the dynamic color schemes are api 31
-    val baseColorScheme = run {
-
-        if (darkTheme) {
-            darkColorScheme(
-                primary = Color(0xFFE0E0E0),
-                onPrimary = Color.Black,
-                primaryContainer = Color(0xFF333333),
-                onPrimaryContainer = Color.White,
-                secondary = Color(0xFFB0B0B0),
-                onSecondary = Color.Black,
-                secondaryContainer = Color(0xFF2C2C2C),
-                onSecondaryContainer = Color.White,
-                background = Color.Black,
-                onBackground = Color.White,
-                surface = Color.Black,
-                onSurface = Color.White,
-                surfaceVariant = Color(0xFF1A1A1A),
-                onSurfaceVariant = Color.White,
-                surfaceTint = Color.Black
-            )
-        } else {
-            lightColorScheme(
-                primary = Color.Black,
-                onPrimary = Color.White,
-                primaryContainer = Color(0xFFE0E0E0),
-                onPrimaryContainer = Color.Black,
-                secondary = Color(0xFF333333),
-                onSecondary = Color.White,
-                secondaryContainer = Color(0xFFCCCCCC),
-                onSecondaryContainer = Color.Black,
-                background = Color.White,
-                onBackground = Color.Black,
-                surface = Color.White,
-                onSurface = Color.Black,
-                surfaceVariant = Color(0xFFF0F0F0),
-                onSurfaceVariant = Color.Black,
-                surfaceTint = Color.White
-            )
-        }
-    }
+    val baseColorScheme = if (darkTheme) DarkBaseColorScheme else LightBaseColorScheme
 
     val look = ActiveSkin.theme
     val colorScheme = remember(baseColorScheme, pureBlack, darkTheme, look) {
@@ -100,7 +96,7 @@ fun MochyTheme(
     MaterialTheme(
         colorScheme = colorScheme,
         typography = typography,
-        shapes = if (LookShapes.square) SquareShapes else DefaultShapes,
+        shapes = materialShapes(),
     ) {
         // material put its ripple here; a theme that flickers taps puts its flash on every plain tap instead
         if (look?.flickerPress == true) {
@@ -144,14 +140,21 @@ fun Bitmap.extractGradientColors(): List<Color> {
 
 private val DefaultShapes = Shapes()
 
-// material's own cards, sheets, fields and dialogs under a theme that squares every corner
-private val SquareShapes = Shapes(
-    extraSmall = RoundedCornerShape(0),
-    small = RoundedCornerShape(0),
-    medium = RoundedCornerShape(0),
-    large = RoundedCornerShape(0),
-    extraLarge = RoundedCornerShape(0),
-)
+// material's own cards, sheets, fields and dialogs, with the same rounding as mochy's
+@Composable
+private fun materialShapes(): Shapes {
+    val by = LookShapes.roundness
+    return remember(by) {
+        if (by == 1f) return@remember DefaultShapes
+        Shapes(
+            extraSmall = RoundedCornerShape(4.dp),
+            small = RoundedCornerShape(8.dp),
+            medium = RoundedCornerShape(12.dp),
+            large = RoundedCornerShape(16.dp),
+            extraLarge = RoundedCornerShape(28.dp),
+        )
+    }
+}
 
 // a look's theme colours laid over mochy's dark scheme, each one it leaves out stays mochy's
 private fun ColorScheme.withLook(look: ActiveTheme?): ColorScheme {

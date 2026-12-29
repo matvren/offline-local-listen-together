@@ -5,7 +5,6 @@ package com.mochyy.mochymusic.ui.screens.settings
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -70,6 +69,7 @@ import com.mochyy.mochymusic.modules.browser.ModuleFeed
 import com.mochyy.mochymusic.ui.component.SettingsHighlight
 import com.mochyy.mochymusic.ui.component.containerTransformSource
 import com.mochyy.mochymusic.ui.component.rememberResourcePainter
+import com.mochyy.mochymusic.ui.motion.spring
 import com.mochyy.mochymusic.ui.screens.devices.DeviceIntegrationRoute
 import com.mochyy.mochymusic.ui.screens.settings.appmanager.AppManagerRoute
 import com.mochyy.mochymusic.ui.screens.settings.integrations.IntegrationsRoute
@@ -78,6 +78,7 @@ import com.mochyy.mochymusic.ui.screens.settings.modules.ModuleSettingsGridPages
 import com.mochyy.mochymusic.ui.screens.settings.modules.ModulesRoute
 import com.mochyy.mochymusic.ui.screens.settings.storage.StorageRoute
 import com.mochyy.mochymusic.ui.theme.InterFontFamily
+import com.mochyy.mochymusic.ui.theme.LookShapes
 import com.mochyy.mochymusic.ui.theme.RoundedCornerShape
 import com.mochyy.mochymusic.ui.theme.squarable
 import kotlin.math.PI
@@ -150,7 +151,7 @@ internal fun LazyListScope.settingsGridItems(
     itemModifier: Modifier = Modifier,
 ) {
     if (recommendations.isNotEmpty()) {
-        item(key = "grid_recommendations") {
+        item(key = "grid_recommendations", contentType = "grid_recommendations") {
             Column(modifier = itemModifier.fillMaxWidth().padding(horizontal = 20.dp)) {
                 SettingsGridSectionTitle(
                     text = stringResource(R.string.settings_grid_section_recommendations),
@@ -164,7 +165,7 @@ internal fun LazyListScope.settingsGridItems(
         }
     }
 
-    item(key = "grid_audio") {
+    item(key = "grid_audio", contentType = "grid_audio") {
         Column(modifier = itemModifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             SettingsGridSectionTitle(
                 text = stringResource(R.string.settings_grid_section_audio),
@@ -207,144 +208,153 @@ internal fun LazyListScope.settingsGridItems(
         }
     }
 
-    item(key = "grid_behaviour_looks") {
+    item(key = "grid_behaviour_looks", contentType = "grid_behaviour_looks") {
         Column(modifier = itemModifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             SettingsGridSectionTitle(
                 text = stringResource(R.string.settings_grid_section_behaviour_looks),
             )
-            Column(verticalArrangement = Arrangement.spacedBy(SettingsGridGap)) {
-                SettingsGridCard(
-                    title = stringResource(R.string.settings_customisation_category),
-                    iconRes = R.drawable.palette,
-                    selected = selected == "customisation_settings",
-                    transformKey = if (enableExpandTransform) settingsCardTransformKey("customisation_settings") else null,
-                    onClick = { openFromGridCard("customisation_settings") },
-                    modifier = Modifier.fillMaxWidth(),
-                    artwork = { CustomisationsCardArtwork() },
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(SettingsGridGap),
-                ) {
-                    SettingsGridCard(
-                        title = stringResource(R.string.settings_now_playing),
-                        iconRes = R.drawable.lyrics,
-                        selected = selected == NowPlayingSettingsRoute,
-                        transformKey = if (enableExpandTransform) settingsCardTransformKey(NowPlayingSettingsRoute) else null,
-                        onClick = { openFromGridCard(NowPlayingSettingsRoute) },
-                        modifier = Modifier.weight(1f),
-                        artwork = { NowPlayingCardArtwork() },
-                    )
-                    SettingsGridCard(
-                        title = stringResource(R.string.app_manager),
-                        iconRes = R.drawable.network_node,
-                        selected = selected == AppManagerRoute,
-                        transformKey = if (enableExpandTransform) settingsCardTransformKey(AppManagerRoute) else null,
-                        onClick = { openFromGridCard(AppManagerRoute) },
-                        modifier = Modifier.weight(1f),
-                        artwork = { AppManagerCardArtwork() },
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(SettingsGridGap),
-                ) {
-                    SettingsGridCard(
-                        title = stringResource(R.string.settings_app_behaviour),
-                        iconRes = R.drawable.settings,
-                        selected = selected == "general_settings",
-                        transformKey = if (enableExpandTransform) settingsCardTransformKey("general_settings") else null,
-                        onClick = { openFromGridCard("general_settings") },
-                        modifier = Modifier.weight(1f),
-                        artwork = { AppBehaviourCardArtwork() },
-                    )
-                    SettingsGridCard(
-                        title = stringResource(R.string.security_settings),
-                        iconRes = R.drawable.security,
-                        selected = selected == SecuritySettingsRoute,
-                        transformKey = if (enableExpandTransform) settingsCardTransformKey(SecuritySettingsRoute) else null,
-                        onClick = { openFromGridCard(SecuritySettingsRoute) },
-                        modifier = Modifier.weight(1f),
-                        artwork = { SecurityCardArtwork() },
-                    )
-                }
-            }
+            SettingsGridCard(
+                title = stringResource(R.string.settings_customisation_category),
+                iconRes = R.drawable.palette,
+                selected = selected == "customisation_settings",
+                transformKey = if (enableExpandTransform) settingsCardTransformKey("customisation_settings") else null,
+                onClick = { openFromGridCard("customisation_settings") },
+                modifier = Modifier.fillMaxWidth(),
+                artwork = { CustomisationsCardArtwork() },
+            )
         }
     }
 
-    item(key = "grid_integrations") {
+    item(key = "grid_player_manager", contentType = "grid_pair") {
+        Row(
+            modifier = itemModifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = SettingsGridGap),
+            horizontalArrangement = Arrangement.spacedBy(SettingsGridGap),
+        ) {
+            SettingsGridCard(
+                title = stringResource(R.string.settings_now_playing),
+                iconRes = R.drawable.lyrics,
+                selected = selected == NowPlayingSettingsRoute,
+                transformKey = if (enableExpandTransform) settingsCardTransformKey(NowPlayingSettingsRoute) else null,
+                onClick = { openFromGridCard(NowPlayingSettingsRoute) },
+                modifier = Modifier.weight(1f),
+                artwork = { NowPlayingCardArtwork() },
+            )
+            SettingsGridCard(
+                title = stringResource(R.string.app_manager),
+                iconRes = R.drawable.network_node,
+                selected = selected == AppManagerRoute,
+                transformKey = if (enableExpandTransform) settingsCardTransformKey(AppManagerRoute) else null,
+                onClick = { openFromGridCard(AppManagerRoute) },
+                modifier = Modifier.weight(1f),
+                artwork = { AppManagerCardArtwork() },
+            )
+        }
+    }
+
+    item(key = "grid_behaviour_security", contentType = "grid_pair") {
+        Row(
+            modifier = itemModifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = SettingsGridGap),
+            horizontalArrangement = Arrangement.spacedBy(SettingsGridGap),
+        ) {
+            SettingsGridCard(
+                title = stringResource(R.string.settings_app_behaviour),
+                iconRes = R.drawable.settings,
+                selected = selected == "general_settings",
+                transformKey = if (enableExpandTransform) settingsCardTransformKey("general_settings") else null,
+                onClick = { openFromGridCard("general_settings") },
+                modifier = Modifier.weight(1f),
+                artwork = { AppBehaviourCardArtwork() },
+            )
+            SettingsGridCard(
+                title = stringResource(R.string.security_settings),
+                iconRes = R.drawable.security,
+                selected = selected == SecuritySettingsRoute,
+                transformKey = if (enableExpandTransform) settingsCardTransformKey(SecuritySettingsRoute) else null,
+                onClick = { openFromGridCard(SecuritySettingsRoute) },
+                modifier = Modifier.weight(1f),
+                artwork = { SecurityCardArtwork() },
+            )
+        }
+    }
+
+    item(key = "grid_integrations", contentType = "grid_integrations") {
         Column(modifier = itemModifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             SettingsGridSectionTitle(
                 text = stringResource(R.string.settings_grid_section_integrations_module),
             )
-            Column(verticalArrangement = Arrangement.spacedBy(SettingsGridGap)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(SettingsGridGap),
-                ) {
-                    SettingsGridCard(
-                        title = stringResource(R.string.integrations),
-                        iconRes = R.drawable.integration,
-                        selected = selected == IntegrationsRoute,
-                        transformKey = if (enableExpandTransform) settingsCardTransformKey(IntegrationsRoute) else null,
-                        onClick = { openFromGridCard(IntegrationsRoute) },
-                        modifier = Modifier.weight(1f),
-                        artwork = { IntegrationsCardArtwork() },
-                    )
-                    SettingsGridCard(
-                        title = stringResource(R.string.settings_modules_category),
-                        iconRes = R.drawable.library_add,
-                        selected = selected == ModulesRoute,
-                        transformKey = if (enableExpandTransform) settingsCardTransformKey(ModulesRoute) else null,
-                        onClick = { openFromGridCard(ModulesRoute) },
-                        modifier = Modifier.weight(1f),
-                        artwork = { ModuleManagerCardArtwork() },
-                    )
-                }
-
-                // device integration opens as an overlay sheet so it skips the page morph
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(SettingsGridGap),
+            ) {
                 SettingsGridCard(
-                    title = stringResource(R.string.devices_title),
-                    iconRes = R.drawable.cast_connected,
-                    selected = false,
-                    transformKey = null,
-                    onClick = { open(DeviceIntegrationRoute) },
-                    modifier = Modifier.fillMaxWidth(),
-                    artwork = { DeviceIntegrationCardArtwork() },
+                    title = stringResource(R.string.integrations),
+                    iconRes = R.drawable.integration,
+                    selected = selected == IntegrationsRoute,
+                    transformKey = if (enableExpandTransform) settingsCardTransformKey(IntegrationsRoute) else null,
+                    onClick = { openFromGridCard(IntegrationsRoute) },
+                    modifier = Modifier.weight(1f),
+                    artwork = { IntegrationsCardArtwork() },
                 )
-
-                if (ModuleFeed.FeedUrl.isNotBlank()) {
-                    SettingsGridCard(
-                        title = stringResource(R.string.settings_module_store),
-                        iconRes = R.drawable.puzzle,
-                        selected = selected == ModuleBrowserRoute,
-                        transformKey = if (enableExpandTransform) settingsCardTransformKey(ModuleBrowserRoute) else null,
-                        onClick = { openFromGridCard(ModuleBrowserRoute) },
-                        modifier = Modifier.fillMaxWidth(),
-                        artwork = {
-                            Image(
-                                painter = rememberResourcePainter(R.drawable.mochy_discord),
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .padding(end = 18.dp, top = 8.dp)
-                                    .fillMaxHeight(),
-                            )
-                        },
-                    )
-                }
-
-                ModuleSettingsGridPages(
-                    open = openFromGridCard,
-                    selected = selected,
-                    enableExpandTransform = enableExpandTransform,
+                SettingsGridCard(
+                    title = stringResource(R.string.settings_modules_category),
+                    iconRes = R.drawable.library_add,
+                    selected = selected == ModulesRoute,
+                    transformKey = if (enableExpandTransform) settingsCardTransformKey(ModulesRoute) else null,
+                    onClick = { openFromGridCard(ModulesRoute) },
+                    modifier = Modifier.weight(1f),
+                    artwork = { ModuleManagerCardArtwork() },
                 )
             }
         }
     }
 
-    item(key = "grid_app_usage") {
+    item(key = "grid_devices", contentType = "grid_devices") {
+        Column(
+            modifier = itemModifier.fillMaxWidth().padding(horizontal = 20.dp).padding(top = SettingsGridGap),
+            verticalArrangement = Arrangement.spacedBy(SettingsGridGap),
+        ) {
+            // device integration opens as an overlay sheet so it skips the page morph
+            SettingsGridCard(
+                title = stringResource(R.string.devices_title),
+                iconRes = R.drawable.cast_connected,
+                selected = false,
+                transformKey = null,
+                onClick = { open(DeviceIntegrationRoute) },
+                modifier = Modifier.fillMaxWidth(),
+                artwork = { DeviceIntegrationCardArtwork() },
+            )
+
+            if (ModuleFeed.FeedUrl.isNotBlank()) {
+                SettingsGridCard(
+                    title = stringResource(R.string.settings_module_store),
+                    iconRes = R.drawable.puzzle,
+                    selected = selected == ModuleBrowserRoute,
+                    transformKey = if (enableExpandTransform) settingsCardTransformKey(ModuleBrowserRoute) else null,
+                    onClick = { openFromGridCard(ModuleBrowserRoute) },
+                    modifier = Modifier.fillMaxWidth(),
+                    artwork = {
+                        Image(
+                            painter = rememberResourcePainter(R.drawable.mochy_discord),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(end = 18.dp, top = 8.dp)
+                                .fillMaxHeight(),
+                        )
+                    },
+                )
+            }
+
+            ModuleSettingsGridPages(
+                open = openFromGridCard,
+                selected = selected,
+                enableExpandTransform = enableExpandTransform,
+            )
+        }
+    }
+
+    item(key = "grid_app_usage", contentType = "grid_app_usage") {
         Column(modifier = itemModifier.fillMaxWidth().padding(horizontal = 20.dp)) {
             SettingsGridSectionTitle(
                 text = stringResource(R.string.settings_grid_section_app_usage),
@@ -723,8 +733,8 @@ internal fun SettingsViewSwitcher(
     val pillHeight = 42.dp
     val innerPad = 4.dp
     val segmentWidth = (pillWidth - innerPad * 2) / 2
-    val pillShape = remember { RoundedCornerShape(21.dp) }
-    val thumbShape = remember { RoundedCornerShape(17.dp) }
+    val pillShape = remember(LookShapes.roundness) { RoundedCornerShape(21.dp) }
+    val thumbShape = remember(LookShapes.roundness) { RoundedCornerShape(17.dp) }
 
     // keep the state object so sliding only invalidates the draw layer
     val slideFraction = animateFloatAsState(

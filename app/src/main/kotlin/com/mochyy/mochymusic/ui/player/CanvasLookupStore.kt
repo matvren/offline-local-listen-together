@@ -68,19 +68,6 @@ internal object CanvasLookupStore {
         Known(entry.artwork)
     }
 
-    // the exact key can differ (a slightly different song length, or another source order or offline mode), so any saved cover for the same song is used
-    suspend fun findAny(context: Context, title: String, artist: String): CanvasArtwork? = lock.withLock {
-        val wantedTitle = title.lowercase()
-        val wantedArtist = artist.lowercase()
-        val map = load(context)
-        val now = System.currentTimeMillis()
-        map.entries.lastOrNull { (key, entry) ->
-            val parts = key.split('|')
-            parts.size >= 6 && parts[2] == wantedTitle && parts[3] == wantedArtist &&
-                entry.artwork != null && now - entry.at <= FoundForMs
-        }?.value?.artwork
-    }
-
     suspend fun keep(context: Context, key: String, artwork: CanvasArtwork?) {
         // offline every source answers nothing, and that mustn't stick as "this song has no cover"
         if (artwork == null && !online(context)) return

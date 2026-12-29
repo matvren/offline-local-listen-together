@@ -62,7 +62,7 @@ fun MonochromeSupportPrompt(playerOpen: () -> Boolean) {
         context.dataStore.data.map(MonochromeSupport::isDue).distinctUntilChanged()
     }.collectAsState(initial = false)
     val asked by MonochromeSupport.asked.collectAsState()
-    val open by remember { derivedStateOf(playerOpen) }
+    val open by remember(playerOpen) { derivedStateOf(playerOpen) }
     var showing by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(asked) {
         if (!asked) return@LaunchedEffect
@@ -77,6 +77,7 @@ fun MonochromeSupportPrompt(playerOpen: () -> Boolean) {
         showing = true
     }
     if (showing) MonochromeSupportSheet(onDismiss = { showing = false })
+    ProviderSupportPrompt(open || showing || due || asked)
 }
 
 @Composable

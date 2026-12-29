@@ -6,13 +6,12 @@ import android.content.Context
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.backend.CanvasBackend
 import com.mochyy.mochymusic.backend.CatalogBackend
 import com.mochyy.mochymusic.module.TrackQuery
 import com.mochyy.mochymusic.module.catalog.AlbumItem
 import com.mochyy.mochymusic.module.catalog.ArtistEditorial
-import com.mochyy.mochymusic.playback.ArtistAssets
-import com.mochyy.mochymusic.playback.LocalArtistAssets
 import com.mochyy.mochymusic.modules.graph.AppRoutes
 import com.mochyy.mochymusic.modules.graph.Slot
 import com.mochyy.mochymusic.module.catalog.ArtistPage
@@ -90,9 +89,6 @@ class ArtistViewModel @Inject constructor(
     private val _apple = MutableStateFlow<ArtistEditorial?>(null)
     val apple: StateFlow<ArtistEditorial?> = _apple
 
-    // the artist's downloaded photo, banner, animated banner and logo saved on this phone, so the page still has them offline
-    private val _localAssets = MutableStateFlow(LocalArtistAssets())
-
     // a song's canvas, only looked for when Apple has no motion for the banner
     private val _canvasMotion = MutableStateFlow<String?>(null)
 
@@ -116,14 +112,6 @@ class ArtistViewModel @Inject constructor(
             database.artistSongsPreview(artistId).map { it.filterExplicit(hideExplicit).filterVideoSongsLocal(hideVideoSongs) }
         }
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
-    // downloaded songs of this artist, shown in place of the online shelves while offline
-    val downloadedSongs = context.dataStore.data
-        .map { (it[HideExplicitKey] ?: false) to (it[HideVideoSongsKey] ?: false) }
-        .distinctUntilChanged()
-        .flatMapLatest { (hideExplicit, hideVideoSongs) ->
-            database.artistDownloadedSongs(artistId).map { it.filterExplicit(hideExplicit).filterVideoSongsLocal(hideVideoSongs) }
-        }
-        .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
     val libraryAlbums = context.dataStore.data
         .map { it[HideExplicitKey] ?: false }
         .distinctUntilChanged()
@@ -132,24 +120,23 @@ class ArtistViewModel @Inject constructor(
         }
         .stateIn(viewModelScope, SharingStarted.Lazily, emptyList())
 
-    /** the round photo from YouTube Music, the banner, motion and name logo from Apple Music, falling back to the copies saved on this phone */
-    val header: StateFlow<ArtistHeader?> = combine(_page, libraryArtist, _apple, _canvasMotion, _localAssets) { page, library, apple, canvas, local ->
+    /** the round photo from YouTube Music, the banner, motion and name logo from Apple Music */
+    val header: StateFlow<ArtistHeader?> = combine(_page, libraryArtist, _apple, _canvasMotion) { page, library, apple, canvas ->
         val name = page?.artist?.title ?: library?.artist?.name ?: return@combine null
         val photo = page?.artist?.thumbnail ?: library?.artist?.thumbnailUrl
         ArtistHeader(
             id = artistId,
             name = name,
-            avatarUrl = local.photoUrl ?: photo?.resize(544, 544),
-            bannerUrl = local.bannerUrl
-                ?: apple?.previewFrameUrl?.let { appleArtworkUrl(it, 1200, 1200) }
+            avatarUrl = photo?.resize(544, 544),
+            bannerUrl = apple?.previewFrameUrl?.let { appleArtworkUrl(it, 1200, 1200) }
                 ?: photo?.resize(1200, 1200)
                 ?: apple?.bannerUrl?.let { appleArtworkUrl(it, 2400, 600) },
-            motionUrl = local.motionUrl ?: apple?.motionSquareUrl ?: apple?.motionVideoUrl ?: canvas,
-            logoUrl = local.logoUrl ?: apple?.logoUrl?.let { url ->
+            motionUrl = apple?.motionSquareUrl ?: apple?.motionVideoUrl ?: canvas,
+            logoUrl = apple?.logoUrl?.let { url ->
                 val aspect = apple?.logoAspect ?: 3f
                 appleArtworkUrl(url, 900, (900 / aspect).toInt().coerceAtLeast(1), format = "webp")
             },
-            logoAspect = local.logoAspect ?: apple?.logoAspect,
+            logoAspect = apple?.logoAspect,
         ).also(ArtistPageCache::putHeader)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, ArtistPageCache.header(artistId))
 
@@ -187,28 +174,13 @@ class ArtistViewModel @Inject constructor(
             val name = combine(_page, libraryArtist) { page, library -> page?.artist?.title ?: library?.artist?.name }
                 .filterNotNull()
                 .first()
-            // saved copies come first so the page has them at once, even with no network
-            val local = withContext(Dispatchers.IO) { ArtistAssets.local(context, name) }
-            _localAssets.value = local
-            // a saved banner is known before the providers answer, so a photo that repeats it is hidden right away instead of fading out later
-            if (local.bannerUrl != null) {
-                val early = ArtistBannerLook(
-                    hasStill = !local.bannerMatchesPhoto,
-                    hasMotion = local.motionUrl != null,
-                )
-                ArtistPageCache.putBannerLook(artistId, early)
-                _bannerLook.value = early
-            }
             val editorial = withContext(Dispatchers.IO) { CanvasBackend.artistEditorial(name) }?.onlyLiveParts()
             _apple.value = editorial
             val appleMotion = editorial?.motionSquareUrl != null || editorial?.motionVideoUrl != null
-            if (!appleMotion && local.motionUrl == null) findCanvasMotion()
-            // the banner shown is the saved one when there is one; a saved banner that is the same picture as the photo is no separate still, so the round photo stays hidden like online
-            // an apple banner link only counts while the phone can load it, offline it would just fall back to the photo
-            val appleStillUsable = editorial?.previewFrameUrl != null && hasInternetNow()
+            if (!appleMotion) findCanvasMotion()
             val look = ArtistBannerLook(
-                hasStill = if (local.bannerUrl != null) !local.bannerMatchesPhoto else appleStillUsable,
-                hasMotion = appleMotion || local.motionUrl != null || _canvasMotion.value != null,
+                hasStill = editorial?.previewFrameUrl != null,
+                hasMotion = appleMotion || _canvasMotion.value != null,
             )
             ArtistPageCache.putBannerLook(artistId, look)
             _bannerLook.value = look
@@ -256,13 +228,6 @@ class ArtistViewModel @Inject constructor(
                 }
         }
     }
-
-    private fun hasInternetNow(): Boolean = runCatching {
-        val manager = context.getSystemService(android.net.ConnectivityManager::class.java) ?: return false
-        val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return false
-        caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
-            caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-    }.getOrDefault(false)
 
     /** the library's heart: kept on this device, apart from following the channel on YouTube */
     fun toggleLike() {
@@ -389,9 +354,9 @@ class ArtistViewModel @Inject constructor(
                 ?.items?.firstOrNull() as? SongItem
                 ?: return null
             return ArtistRelease(
-                label = "Highlight",
+                label = context.getString(R.string.sweep_ui1_artist_highlight),
                 title = top.title,
-                subtitle = top.album?.name ?: "Top song",
+                subtitle = top.album?.name ?: context.getString(R.string.rw_top_song),
                 thumbnailUrl = top.thumbnail,
                 dateLabel = null,
                 song = top,
@@ -405,13 +370,15 @@ class ArtistViewModel @Inject constructor(
             date != null -> ChronoUnit.DAYS.between(date, LocalDate.now()) in 0..120
             else -> album.year != null && album.year!! >= LocalDate.now().year
         }
-        val kind = if (isSingle) "Single" else "Album"
+        val kind = context.getString(if (isSingle) R.string.sweep_ui1_release_single else R.string.item_kind_album)
         return ArtistRelease(
-            label = if (recent) "New release" else "Latest release",
+            label = context.getString(if (recent) R.string.page_label_new_release else R.string.page_artist_latest_release),
             title = album.title,
             subtitle = listOfNotNull(
                 kind,
-                latest?.trackCount?.takeIf { matched != null && it > 1 }?.let { "$it songs" },
+                latest?.trackCount?.takeIf { matched != null && it > 1 }?.let {
+                    context.resources.getQuantityString(R.plurals.lib_song_count, it, it)
+                },
             ).joinToString(" · "),
             thumbnailUrl = album.thumbnail,
             dateLabel = date?.format(DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault()))

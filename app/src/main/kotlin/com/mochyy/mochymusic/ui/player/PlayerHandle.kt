@@ -6,6 +6,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
@@ -14,8 +15,6 @@ import android.view.Window
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
@@ -55,6 +54,10 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import com.mochyy.mochymusic.ui.component.BottomSheetState
 import com.mochyy.mochymusic.ui.component.drawBendingBar
+import com.mochyy.mochymusic.ui.motion.MotionGroup
+import com.mochyy.mochymusic.ui.motion.curved
+import com.mochyy.mochymusic.ui.motion.spring
+import com.mochyy.mochymusic.ui.motion.tween
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -95,9 +98,9 @@ private val SampleHeight = 10.dp
 private const val SampleBitmapWidth = 24
 private const val SampleBitmapHeight = 4
 
-private val HandleWakeSpec = tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing)
-private val HandleFadeSpec = tween<Float>(durationMillis = 900, easing = FastOutSlowInEasing)
-private val HandleBendSpring = spring<Float>(dampingRatio = 0.82f, stiffness = 420f)
+private val HandleWakeSpec by curved(MotionGroup.FADES) { tween<Float>(durationMillis = 220, easing = FastOutSlowInEasing) }
+private val HandleFadeSpec by curved(MotionGroup.FADES) { tween<Float>(durationMillis = 900, easing = FastOutSlowInEasing) }
+private val HandleBendSpring by curved(MotionGroup.TAPS) { spring<Float>(dampingRatio = 0.82f, stiffness = 420f) }
 
 // the handle's brightness, up while the player is touched and faint once left alone for a while, fed by the sheet's touches
 @Stable
@@ -151,10 +154,10 @@ fun PlayerHandle(
     val bend = remember { Animatable(0f) }
     var pressed by remember { mutableStateOf(false) }
 
-    // a chevron only while the finger holds the handle; closing the player keeps the flat dart shape so no arrow is left at the top
+    // a chevron while pressed and while the player is closing, flat again once it's down so the next open starts from the bar
     LaunchedEffect(sheet) {
-        snapshotFlow { pressed }
-            .collectLatest { down -> bend.animateTo(if (down) 1f else 0f, HandleBendSpring) }
+        snapshotFlow { pressed || (!sheet.isExpandedOrExpanding && sheet.progress > 0f) }
+            .collectLatest { chevron -> bend.animateTo(if (chevron) 1f else 0f, HandleBendSpring) }
     }
     LaunchedEffect(sheet, state) {
         snapshotFlow { sheet.isExpandedOrExpanding }.collectLatest { open -> if (open) state.wake() }
@@ -188,15 +191,11 @@ fun PlayerHandle(
                         return@awaitEachGesture
                     }
                     pressed = true
-                    try {
-                        val up = waitForUpOrCancellation()
-                        if (up != null) {
-                            up.consume()
-                            sheet.collapseSoft()
-                        }
-                    } finally {
-                        // a cancelled gesture must never leave the bar stuck as an arrow
-                        pressed = false
+                    val up = waitForUpOrCancellation()
+                    pressed = false
+                    if (up != null) {
+                        up.consume()
+                        sheet.collapseSoft()
                     }
                 }
             }
@@ -242,6 +241,8 @@ private fun rememberOnLightBehind(sheet: BottomSheetState, targetBounds: FloatAr
     val playerConnection = com.mochyy.mochymusic.LocalPlayerConnection.current
     val mediaId = playerConnection?.mediaMetadata?.collectAsState()?.value?.id
     LaunchedEffect(view, sheet, density, mediaId) {
+        // android 7 can't copy a window's pixels and crashed a moment after the player opened, so the handle keeps its light colour there
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return@LaunchedEffect
         val window = view.context.findActivity()?.window ?: return@LaunchedEffect
         val bitmap = Bitmap.createBitmap(SampleBitmapWidth, SampleBitmapHeight, Bitmap.Config.ARGB_8888)
         val pixels = IntArray(SampleBitmapWidth * SampleBitmapHeight)
@@ -283,6 +284,7 @@ private fun rememberOnLightBehind(sheet: BottomSheetState, targetBounds: FloatAr
     return onLight
 }
 
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.O)
 private suspend fun copyWindow(window: Window, rect: android.graphics.Rect, bitmap: Bitmap, handler: Handler): Boolean =
     suspendCancellableCoroutine { continuation ->
         try {

@@ -23,6 +23,7 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
     private var server: ServerSocket? = null
     private val guests = AtomicInteger(0)
     private val sockets = java.util.concurrent.ConcurrentHashMap.newKeySet<Socket>()
+    private val writers = java.util.concurrent.ConcurrentHashMap.newKeySet<WsWriter>()
 
     val port: Int get() = server?.localPort ?: -1
 
@@ -45,10 +46,14 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
         return socket.localPort
     }
 
+    /** Waits a moment for the last messages to go out, so not on the main thread. */
     fun stop() {
         server?.let { OwnPorts.remove(it.localPort) }
         runCatching { server?.close() }
         server = null
+        // the "room ended" message is still on its way out to everyone
+        writers.forEach { it.finish() }
+        writers.forEach { it.awaitSent(GoodbyeMs) }
         sockets.forEach { runCatching { it.close() } }
         sockets.clear()
     }
@@ -229,7 +234,7 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
             output.flush()
             // the room's own pings keep a quiet guest's line alive, so a socket silent this long is gone
             socket.soTimeout = IdleTimeoutMs
-            conn = Conn(socket, output)
+            conn = Conn(socket, WsWriter(output, masked = false).also { writers += it })
             room.open(conn)
             while (true) {
                 val frame = WsFrames.read(input)
@@ -243,29 +248,27 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
             Timber.tag("Together").d("a local guest left: ${e.message}")
         } finally {
             conn?.let(room::closed)
-            conn?.release()
+            conn?.writer?.let {
+                it.finish()
+                writers -= it
+            }
             sockets -= socket
             runCatching { socket.close() }
             guests.decrementAndGet()
         }
     }
 
-    private class Conn(private val socket: Socket, private val output: OutputStream) : LocalConn {
+    private class Conn(private val socket: Socket, val writer: WsWriter) : LocalConn {
         override fun send(message: JsonObject) = raw(WsFrames.Text, message.toString().toByteArray())
-
-        // the room's clock ticks on the main thread, where android refuses network writes
-        private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
 
         override fun close(code: Int, reason: String) {
             raw(WsFrames.Close, byteArrayOf((code shr 8).toByte(), (code and 0xFF).toByte()) + reason.toByteArray())
-            runCatching { writer.execute { runCatching { socket.close() } } }
+            writer.finish { runCatching { socket.close() } }
         }
 
         fun raw(opcode: Int, payload: ByteArray) {
-            runCatching { writer.execute { runCatching { WsFrames.write(output, opcode, payload, masked = false) } } }
+            writer.send(opcode, payload)
         }
-
-        fun release() = writer.shutdown()
     }
 
     private fun roomJson(a: RoomAdvert) = buildJsonObject {
@@ -295,5 +298,6 @@ class LocalSocketServer(private val room: LocalRoom, private val context: Contex
         const val SongUploadTimeoutMs = 120_000
         const val HandshakeTimeoutMs = 5_000
         const val IdleTimeoutMs = 60_000
+        const val GoodbyeMs = 500L
     }
 }

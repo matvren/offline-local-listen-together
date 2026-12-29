@@ -3,7 +3,6 @@
 package com.mochyy.mochymusic.ui.player
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import com.mochyy.mochymusic.ui.utils.rememberSettled
@@ -14,13 +13,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -40,11 +42,11 @@ import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import com.mochyy.mochymusic.LocalAppContentObscured
 import com.mochyy.mochymusic.constants.CanvasBestQualityKey
-import com.mochyy.mochymusic.constants.DownloadAnimatedCoversKey
 import com.mochyy.mochymusic.constants.KeepCanvasesKey
+import com.mochyy.mochymusic.ui.component.damageBoundary
 import com.mochyy.mochymusic.utils.rememberDataSaverActive
 import com.mochyy.mochymusic.utils.rememberPreference
-import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import kotlinx.coroutines.flow.first
 import okhttp3.OkHttpClient
 import java.util.Locale
 import android.app.ActivityManager
@@ -84,111 +86,6 @@ internal suspend fun forgetKeptCanvases(context: Context) = kotlinx.coroutines.w
     CanvasLookupStore.clear(context)
     CanvasArtworkPlaybackCache.clear()
     runCatching { CanvasVideoCache.clear(context.applicationContext) }
-}
-
-/** Saves one song's animated cover video into the same cache the player reads, so it plays offline too. Returns true when the whole video was cached. */
-internal suspend fun prefetchCanvasVideo(context: Context, artwork: com.mochyy.mochymusic.module.catalog.CanvasArtwork?): Boolean {
-    val url = artwork?.preferredAnimationUrl?.takeIf { it.isNotBlank() } ?: return false
-    val app = context.applicationContext
-    return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val cache = CanvasVideoCache.get(app)
-        val upstream = DefaultDataSource.Factory(app, OkHttpDataSource.Factory(CanvasHttpClient))
-        val source = CacheDataSource.Factory()
-            .setCache(cache)
-            .setUpstreamDataSourceFactory(upstream)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-            .createDataSource()
-        try {
-            val lower = url.substringBefore('?').lowercase(Locale.ROOT)
-            val direct = lower.endsWith(".mp4") || lower.endsWith(".webm")
-            when {
-                direct -> cacheFetch(source, url, 250L * 1024 * 1024, collect = false) != null
-                // a canvas HLS link may have no .m3u8 in it, so try the playlist first and fall back to one direct file
-                cacheHls(source, url) -> true
-                lower.contains(".m3u8") -> false
-                else -> cacheFetch(source, url, 250L * 1024 * 1024, collect = false) != null
-            }
-        } catch (_: Exception) {
-            false
-        } finally {
-            runCatching { source.close() }
-        }
-    }
-}
-
-private class CachedBytes(val bytes: ByteArray, val size: Long)
-
-// reads one url all the way through the cache, so the player can replay it with no network
-private fun cacheFetch(source: CacheDataSource, url: String, maxBytes: Long, collect: Boolean): CachedBytes? {
-    if (maxBytes <= 0L) return null
-    val spec = androidx.media3.datasource.DataSpec.Builder()
-        .setUri(android.net.Uri.parse(url))
-        .build()
-    val out = if (collect) java.io.ByteArrayOutputStream() else null
-    var total = 0L
-    return try {
-        source.open(spec)
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            val read = source.read(buffer, 0, buffer.size)
-            if (read <= 0) break
-            total += read
-            if (total > maxBytes) return null
-            out?.write(buffer, 0, read)
-        }
-        CachedBytes(out?.toByteArray() ?: ByteArray(0), total)
-    } catch (_: Exception) {
-        null
-    } finally {
-        runCatching { source.close() }
-    }
-}
-
-private fun resolveMediaUrl(base: String, part: String): String? =
-    base.toHttpUrlOrNull()?.resolve(part)?.toString()
-
-// an HLS canvas is the playlist plus every segment; caching only the first quality's segments left the video missing offline when the player chose another quality
-private fun cacheHls(source: CacheDataSource, url: String): Boolean =
-    cacheHlsPlaylist(source, url, 0, longArrayOf(250L * 1024 * 1024))
-
-private fun cacheHlsPlaylist(source: CacheDataSource, url: String, depth: Int, budget: LongArray): Boolean {
-    if (depth > 3 || budget[0] <= 0L) return false
-    val playlistBytes = cacheFetch(source, url, minOf(budget[0], 4L * 1024 * 1024), collect = true)?.bytes ?: return false
-    budget[0] -= playlistBytes.size
-    val playlist = playlistBytes.toString(Charsets.UTF_8)
-    val lines = playlist.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
-    // a master playlist lists several qualities: cache all of them so the player finds the one it picks offline
-    if (lines.any { it.startsWith("#EXT-X-STREAM-INF") }) {
-        val variants = lines.filter { !it.startsWith("#") }
-            .mapNotNull { resolveMediaUrl(url, it) }
-            .distinct()
-        if (variants.isEmpty()) return false
-        var any = false
-        for (variant in variants) {
-            if (cacheHlsPlaylist(source, variant, depth + 1, budget)) any = true
-        }
-        return any
-    }
-    var segments = 0
-    var hasInit = false
-    for (line in lines) {
-        if (line.startsWith("#")) {
-            if (line.startsWith("#EXT-X-MAP") || line.startsWith("#EXT-X-KEY")) {
-                val uri = Regex("URI=\"([^\"]+)\"").find(line)?.groupValues?.getOrNull(1)?.let { resolveMediaUrl(url, it) }
-                if (uri != null) {
-                    val fetched = cacheFetch(source, uri, budget[0], collect = false) ?: return false
-                    budget[0] -= fetched.size
-                    hasInit = true
-                }
-            }
-            continue
-        }
-        val segUrl = resolveMediaUrl(url, line) ?: continue
-        val fetched = cacheFetch(source, segUrl, budget[0], collect = false) ?: return false
-        budget[0] -= fetched.size
-        segments++
-    }
-    return segments > 0 || hasInit
 }
 
 // how much room the kept covers and their videos take, for storage
@@ -268,6 +165,8 @@ fun CanvasArtworkPlayer(
     onFrameColors: ((List<androidx.compose.ui.graphics.Color>) -> Unit)? = null,
     // told the short side of the picture playing, and 0 once it's gone, so the player's menu can say what it shows
     onPlayingSize: ((Int) -> Unit)? = null,
+    // told the picture's shape, width over height, before its first frame is up
+    onAspect: ((Float) -> Unit)? = null,
     // shows the whole picture with room round it instead of zooming past the box, for a module's cover that isn't the video's shape
     fit: Boolean = false,
     // optional cap on decoded short side for secondary surfaces like home hero and artist banners (0 uses the display short side)
@@ -285,18 +184,18 @@ fun CanvasArtworkPlayer(
     var playingSide by remember(initial) { mutableIntStateOf(0) }
     val currentOnReadyChange by rememberUpdatedState(onReadyChange)
     val currentOnPlayingSize by rememberUpdatedState(onPlayingSize)
+    val currentOnAspect by rememberUpdatedState(onAspect)
     val currentSampleActive by rememberUpdatedState(sampleActive)
     // data saver keeps covers on the light version even with the sharpest one picked
     val bestQuality = rememberPreference(CanvasBestQualityKey, defaultValue = true).value && !rememberDataSaverActive()
     val keepCanvases by rememberPreference(KeepCanvasesKey, defaultValue = true)
-    // downloaded animated covers need the cache kept too, even when keep animated covers itself is off
-    val downloadAnimatedCovers by rememberPreference(DownloadAnimatedCoversKey, defaultValue = false)
-    val keepCanvasCache = keepCanvases || downloadAnimatedCovers
     val obscured = LocalAppContentObscured.current.value
     // release the canvas decoder and texture surface while the app is backgrounded so media codecs and gl buffers drop to zero
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    if (!lifecycle.isAtLeast(Lifecycle.State.STARTED)) return
-    val shouldPlay = isPlaying && !obscured
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val lifecycleState by lifecycle.currentStateAsState()
+    if (!lifecycleState.isAtLeast(Lifecycle.State.STARTED)) return
+    val focused = androidx.compose.ui.platform.LocalWindowInfo.current.isWindowFocused
+    val shouldPlay = isPlaying && !obscured && focused
     LaunchedEffect(isVideoReady) { currentOnReadyChange?.invoke(isVideoReady) }
     LaunchedEffect(isVideoReady, playingSide) { currentOnPlayingSize?.invoke(if (isVideoReady) playingSide else 0) }
     DisposableEffect(Unit) {
@@ -325,9 +224,9 @@ fun CanvasArtworkPlayer(
     // the texture and session outlive url swaps, so skipping tracks reuses one mediacodec instead of tearing down and rebuilding exoplayer
     val texture = remember { CanvasTexture() }
     val appContext = remember(context) { context.applicationContext }
-    val session = remember(keepCanvasCache, maxSizePx) {
+    val session = remember(keepCanvases, maxSizePx) {
         // read here on the main thread: the canvas thread builds the factory, and reading the preference's state there before this composition applied crashed the app
-        val keep = keepCanvasCache
+        val keep = keepCanvases
         CanvasVideoSession(
             context = appContext,
             mediaSourceFactoryProvider = { buildCanvasMediaSourceFactory(appContext, keep) },
@@ -337,8 +236,10 @@ fun CanvasArtworkPlayer(
         )
     }
 
-    LaunchedEffect(session, shouldPlay) {
+    // the frame clock can stop before the next composition tears down the decoder
+    LifecycleStartEffect(session, shouldPlay) {
         session.setPlaying(shouldPlay)
+        onStopOrDispose { session.setPlaying(false) }
     }
     LaunchedEffect(session, bestQuality) { session.setBestQuality(bestQuality) }
 
@@ -369,6 +270,7 @@ fun CanvasArtworkPlayer(
                         // callbacks land on the canvas thread, but the view only takes changes on the main one
                         aspectRatioFrameLayout.post {
                             aspectRatioFrameLayout.setAspectRatio(videoSize.width.toFloat() / videoSize.height)
+                            currentOnAspect?.invoke(videoSize.width.toFloat() / videoSize.height)
                             playingSide = minOf(videoSize.width, videoSize.height)
                         }
                     }
@@ -389,7 +291,7 @@ fun CanvasArtworkPlayer(
                 .build()
 
         isVideoReady = false
-        session.load(mediaItem, shouldPlay)
+        session.load(mediaItem)
     }
 
     DisposableEffect(session) {
@@ -407,22 +309,25 @@ fun CanvasArtworkPlayer(
 
     val currentOnFrameColors by rememberUpdatedState(onFrameColors)
     val sampling = onFrameColors != null
-    LaunchedEffect(session, isVideoReady, sampling, shouldPlay) {
-        if (!isVideoReady || !sampling) return@LaunchedEffect
+    LaunchedEffect(session, isVideoReady, sampling, shouldPlay, lifecycle, focused, obscured) {
+        if (!focused || obscured || !isVideoReady || !sampling) return@LaunchedEffect
         val sampler = com.mochyy.mochymusic.ui.player.video.VideoFrameSampler(CanvasSamplePx)
         val pixels = IntArray(CanvasSamplePx * CanvasSamplePx)
         try {
-            // a paused canvas never changes, so it's read once and left alone
-            do {
-                if (currentSampleActive() && sampler.read(session.frameSurface, null)) {
-                    val tones = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                        sampler.bitmap.getPixels(pixels, 0, CanvasSamplePx, 0, 0, CanvasSamplePx, CanvasSamplePx)
-                        com.mochyy.mochymusic.ui.player.flagship.ambientTones(pixels, CanvasSamplePx, CanvasSamplePx)
+            lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                do {
+                    // sleep through the sheet motion and the lyrics page until the cover needs colours again
+                    if (!currentSampleActive()) snapshotFlow { currentSampleActive() }.first { it }
+                    if (sampler.read(session.frameSurface, null)) {
+                        val tones = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                            sampler.bitmap.getPixels(pixels, 0, CanvasSamplePx, 0, 0, CanvasSamplePx, CanvasSamplePx)
+                            com.mochyy.mochymusic.ui.player.flagship.ambientTones(pixels, CanvasSamplePx, CanvasSamplePx)
+                        }
+                        currentOnFrameColors?.invoke(tones)
                     }
-                    currentOnFrameColors?.invoke(tones)
-                }
-                kotlinx.coroutines.delay(CanvasSampleMs)
-            } while (shouldPlay)
+                    if (shouldPlay) kotlinx.coroutines.delay(CanvasSampleMs)
+                } while (shouldPlay)
+            }
         } finally {
             sampler.recycle()
         }
@@ -451,7 +356,10 @@ fun CanvasArtworkPlayer(
                 )
             }
         },
-        modifier = modifier.graphicsLayer { this.alpha = alphaState.value },
+        modifier = modifier
+            .graphicsLayer { this.alpha = alphaState.value }
+            // every video frame otherwise repainted the whole window and re-blurred every glass layer on it, the frame clips the zoomed picture so nothing draws outside
+            .damageBoundary(),
     )
 }
 
@@ -604,6 +512,8 @@ internal class CanvasVideoSession(
             else -> 8_000_000
         }
         trackSelectionParameters = trackSelectionParameters.buildUpon().apply {
+            // Cover clips never play their own sound.
+            setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
             setMaxVideoSize(side, side)
             setMaxVideoBitrate(maxBitrate)
             setViewportSizeToPhysicalDisplaySize(true)
@@ -616,12 +526,11 @@ internal class CanvasVideoSession(
 
     fun removeListener(listener: Player.Listener) = handler.post { player?.removeListener(listener) }
 
-    fun load(mediaItem: MediaItem, playing: Boolean) = handler.post {
+    fun load(mediaItem: MediaItem) = handler.post {
         player?.apply {
             stop()
             setMediaItem(mediaItem)
             prepare()
-            playWhenReady = playing
         }
     }
 

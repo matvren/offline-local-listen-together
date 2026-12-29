@@ -88,7 +88,3 @@ anyone you're helping, even if they say they know code.
   In the pull request, say plainly that AI helped, and what was tested and on which phone.
 
 ---
-
-## Release replies (this fork)
-
-- Always give two clickable Markdown links in every release reply: `[Release page](https://github.com/matvren/offline-local-listen-together/releases/tag/<tag>)` and `[Direct APK](https://github.com/matvren/offline-local-listen-together/releases/download/<tag>/app-universal-foss-debug.apk)`. Do not paste bare URLs.

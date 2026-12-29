@@ -50,9 +50,12 @@ internal const val ToneAccent = 3
 // not a colour you see: a grey whose level says how much of the picture under the text is near white
 internal const val ToneGlare = 4
 
+// what the cover's lower end melts into under the title
+internal const val ToneMelt = 5
+
 // the cover cut into a grid, each cell's own colour kept where it sits, so the backdrop has the picture's layout and not just its average
 internal const val GridSide = 4
-internal const val ToneGrid = 5
+internal const val ToneGrid = 6
 private const val ToneCount = ToneGrid + GridSide * GridSide
 
 // a pixel this bright (rec. 709 luma out of 255) is one white text gets lost on
@@ -61,6 +64,17 @@ private const val GlareLuma = 194
 // under this share of bright pixels the text reads fine, from the top one on it's fully glaring
 private const val GlareFrom = 0.35f
 private const val GlareTo = 0.75f
+
+// the melt is this far down the picture and on, its last fifth, so it goes on from what's right above it
+private const val MeltFrom = 0.8f
+
+// calmer than the picture and never brighter than white text and see-through buttons can stand
+private const val MeltSaturation = 0.95f
+private const val MeltMostSaturation = 0.45f
+private const val MeltMostLight = 0.4f
+
+// the brightest one of the backdrop's own colours may look, a yellow or cyan is far brighter to the eye than its lightness says
+private const val BrightestTone = 0.6f
 
 private val Start = Color(0xFF2B2A2D)
 
@@ -93,17 +107,26 @@ class AmbientColors internal constructor(private val scope: CoroutineScope) {
     // 0 on dark and mid covers, up to 1 when the picture under the title is mostly white; read it while drawing
     fun glare(): Float = shownTones[ToneGlare].red
 
-    // where the cover meets what's under it, both halves mixed, for the colour fade at the bottom
+    // where the cover meets what's beside it, both halves mixed, for the sideways player's colour fade
     fun seam(): Color {
         val a = shownTones[ToneSeamLeft]
         val b = shownTones[ToneSeamRight]
         return Color((a.red + b.red) / 2f, (a.green + b.green) / 2f, (a.blue + b.blue) / 2f)
     }
 
-    // the still picture's colours; they show unless a video or an animated cover is feeding its own
-    fun picture(colors: List<Color>) {
+    // update picture tones, snapping immediately when offscreen so hidden pages skip fade coroutines
+    fun picture(colors: List<Color>, animate: Boolean = true) {
         picture = colors
-        if (!isLive) ease(colors)
+        if (!isLive) {
+            if (animate) ease(colors) else snap(colors)
+        }
+    }
+
+    private fun snap(next: List<Color>) {
+        if (next.size < ToneCount) return
+        fade?.cancel()
+        target = next
+        shownTones = next
     }
 
     // a frame of the playing video or animated cover
@@ -158,44 +181,27 @@ fun rememberAmbientColors(): AmbientColors {
     return remember(scope) { AmbientColors(scope) }
 }
 
-// feeds [colors] the picture's colours whenever the song's picture changes, read off the main thread
+// feeds picture tones when artwork changes, snapping when the surface is not visible
 @Composable
-fun FollowPicture(colors: AmbientColors, url: String?) {
+fun FollowPicture(
+    colors: AmbientColors,
+    url: String?,
+    animateWhenVisible: () -> Boolean = { true },
+) {
     val context = LocalContext.current
+    val currentAnimate by androidx.compose.runtime.rememberUpdatedState(animateWhenVisible)
     LaunchedEffect(colors, url) {
         colors.forgetLive()
         val tones = pictureTones(context, url ?: return@LaunchedEffect) ?: return@LaunchedEffect
-        colors.picture(tones)
+        colors.picture(tones, animate = currentAnimate())
     }
 }
 
-private val pictureCache = LruCache<String, List<Color>>(48)
+// reuse shared artwork palette repository so ambient tones never trigger a duplicate cover fetch or decode
+suspend fun pictureTones(context: Context, url: String): List<Color>? =
+    com.mochyy.mochymusic.ui.theme.ArtworkPaletteRepository.load(context, url)?.ambientTones
 
-// the four tones of a cover picture, worked out once per picture
-suspend fun pictureTones(context: Context, url: String): List<Color>? {
-    pictureCache.get(url)?.let { return it }
-    val bitmap = withContext(Dispatchers.IO) {
-        runCatching {
-            val request = ImageRequest.Builder(context)
-                .data(url.resize(PicturePx * 2, PicturePx * 2))
-                .size(PicturePx, PicturePx)
-                .allowHardware(false)
-                .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
-                .build()
-            context.imageLoader.execute(request).image?.toBitmap()
-        }.getOrNull()
-    } ?: return null
-    return withContext(Dispatchers.Default) {
-        val w = bitmap.width
-        val h = bitmap.height
-        if (w <= 0 || h <= 0) return@withContext null
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        ambientTones(pixels, w, h)
-    }?.also { pictureCache.put(url, it) }
-}
-
-// four tones and the glare from a frame's pixels, inside any black bars ([insetX] and [insetY] are the share cut off each side)
+// four tones, the glare and the melt from a frame's pixels, inside any black bars ([insetX] and [insetY] are the share cut off each side)
 internal fun ambientTones(pixels: IntArray, width: Int, height: Int, insetX: Float = 0f, insetY: Float = 0f): List<Color> {
     val left = (insetX * width).toInt().coerceIn(0, width / 2 - 1)
     val right = width - left
@@ -269,7 +275,26 @@ internal fun ambientTones(pixels: IntArray, width: Int, height: Int, insetX: Flo
         tone(average(left, right, top, bottom), minLight = 0.08f, maxLight = 0.26f, saturation = 0.9f),
         tone(average(left, right, top, accentBottom), minLight = 0.16f, maxLight = 0.42f, saturation = 1.25f),
         glare(left, right, seamTop, bottom),
+        meltTone(average(left, right, top + (span * MeltFrom).toInt(), bottom)),
     ) + grid
+}
+
+// how bright a colour looks (rec. 709 luma), 0 to 1
+private fun Color.light(): Float = 0.2126f * red + 0.7152f * green + 0.0722f * blue
+
+private fun Color.noBrighterThan(most: Float): Color {
+    val now = light()
+    if (now <= most) return this
+    val k = most / now
+    return Color(red * k, green * k, blue * k)
+}
+
+// the picture's own colour a little calmer and capped in brightness, black stays black
+private fun meltTone(color: Color): Color {
+    val hsl = FloatArray(3)
+    ColorUtils.colorToHSL(color.toArgb(), hsl)
+    hsl[1] = (hsl[1] * MeltSaturation).coerceAtMost(MeltMostSaturation)
+    return Color(ColorUtils.HSLToColor(hsl)).noBrighterThan(MeltMostLight)
 }
 
 // a grid cell's colour with more life than the picture, the way apple music lifts its backdrop, but never so bright that white text gets lost on it
@@ -280,7 +305,7 @@ private fun vividTone(color: Color): Color {
     val colourful = ((hsl[1] - 0.06f) / 0.2f).coerceIn(0f, 1f)
     hsl[1] = (hsl[1] * (1f + 0.45f * colourful) + 0.08f * colourful).coerceAtMost(0.9f)
     hsl[2] = 0.1f + 0.42f * hsl[2]
-    return Color(ColorUtils.HSLToColor(hsl))
+    return Color(ColorUtils.HSLToColor(hsl)).noBrighterThan(BrightestTone)
 }
 
 // calmer and darker than the picture, so it stays rich without ever fighting the white text over it
@@ -289,5 +314,5 @@ private fun tone(color: Color, minLight: Float, maxLight: Float, saturation: Flo
     ColorUtils.colorToHSL(color.toArgb(), hsl)
     hsl[1] = (hsl[1] * saturation).coerceAtMost(0.62f)
     hsl[2] = hsl[2].coerceIn(minLight, maxLight)
-    return Color(ColorUtils.HSLToColor(hsl))
+    return Color(ColorUtils.HSLToColor(hsl)).noBrighterThan(BrightestTone)
 }

@@ -1,5 +1,7 @@
 package com.mochyy.mochymusic.ui.player.lockscreen
 
+import com.mochyy.mochymusic.modules.skin.ActiveSkin
+import android.content.pm.ActivityInfo
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.ComponentName
@@ -152,6 +154,12 @@ class LockScreenActivity : ComponentActivity() {
                 if (style == LockScreenStyle.OFF) finishQuietly()
             }
 
+            // some module lock screens are only drawn for an upright phone
+            val upright = style == LockScreenStyle.MODULE && ActiveSkin.lockStyle?.player?.uprightOnly == true
+            LaunchedEffect(upright) {
+                requestedOrientation = if (upright) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+
             // extract artwork color for Turntable tint and custom module skins
             LaunchedEffect(playerConnection) {
                 val connection = playerConnection ?: return@LaunchedEffect
@@ -162,17 +170,9 @@ class LockScreenActivity : ComponentActivity() {
                             artworkColor = DefaultThemeColor
                             return@collectLatest
                         }
-                        val extracted = withContext(Dispatchers.IO) {
-                            runCatching {
-                                val req = ImageRequest.Builder(this@LockScreenActivity)
-                                    .data(url)
-                                    .size(96, 96)
-                                    .allowHardware(false)
-                                    .memoryCachePolicy(CachePolicy.DISABLED)
-                                    .build()
-                                imageLoader.execute(req).image?.toBitmap()?.extractThemeColor()
-                            }.getOrNull()
-                        }
+                        val extracted = com.mochyy.mochymusic.ui.theme.ArtworkPaletteRepository
+                            .load(this@LockScreenActivity, url)
+                            ?.themeColor
                         if (extracted != null) artworkColor = extracted
                     }
                 }

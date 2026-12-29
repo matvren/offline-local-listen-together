@@ -2,7 +2,6 @@ package com.mochyy.mochymusic.ui.component.detail
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -36,6 +35,8 @@ import coil3.request.ImageRequest
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.mochyy.mochymusic.R
+import com.mochyy.mochymusic.ui.motion.MotionGroup
+import com.mochyy.mochymusic.ui.motion.tween
 import com.mochyy.mochymusic.ui.theme.CircleShape
 import com.mochyy.mochymusic.ui.theme.PlayerColorExtractor
 import com.mochyy.mochymusic.ui.theme.RoundedCornerShape
@@ -69,39 +70,17 @@ fun PlaylistScreenHeader(
     LaunchedEffect(thumbnailUrl, isDarkTheme) {
         extractedColor = null
         if (thumbnailUrl == null) return@LaunchedEffect
-        withContext(Dispatchers.IO) {
-            try {
-                val request = ImageRequest.Builder(context)
-                    .data(thumbnailUrl)
-                    .size(100, 100)
-                    .allowHardware(false)
-                    .memoryCachePolicy(coil3.request.CachePolicy.DISABLED)
-                    .build()
-                val bitmap = context.imageLoader.execute(request).image?.toBitmap()
-                if (bitmap != null) {
-                    val palette = withContext(Dispatchers.Default) {
-                        Palette.from(bitmap)
-                            .maximumColorCount(8)
-                            .resizeBitmapArea(100 * 100)
-                            .generate()
-                    }
-                    val colors = PlayerColorExtractor.extractGradientColors(
-                        palette = palette,
-                        fallbackColor = fallbackColorInt,
-                    )
-                    extractedColor = colors.firstOrNull()?.let {
-                        PlayerColorExtractor.darkenIfTooLight(it, isDarkTheme = isDarkTheme)
-                    }
-                    extractedColor?.let { onColorExtracted(it) }
-                }
-            } catch (_: Exception) {
-            }
+        val bundle = com.mochyy.mochymusic.ui.theme.ArtworkPaletteRepository.load(context, thumbnailUrl) ?: return@LaunchedEffect
+        val primary = bundle.gradientColors(Color(fallbackColorInt)).firstOrNull()
+        extractedColor = primary?.let {
+            PlayerColorExtractor.darkenIfTooLight(it, isDarkTheme = isDarkTheme)
         }
+        extractedColor?.let { onColorExtracted(it) }
     }
 
     val animatedColor by animateColorAsState(
         targetValue = extractedColor ?: backgroundColor,
-        animationSpec = tween(durationMillis = 600),
+        animationSpec = MotionGroup.BARS.tween(durationMillis = 600),
         label = "PlaylistHeaderColor",
     )
 
