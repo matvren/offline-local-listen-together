@@ -72,7 +72,7 @@ crash*.txt
 app/*.json
 
 # Keystores
-app/persistent-debug.keystore
+# app/persistent-debug.keystore is committed so every debug build has the same signing key
 
 # Native & C++ build outputs
 .externalNativeBuild

@@ -104,6 +104,7 @@ fun FlagshipTransportRow(
 ) {
     val playerConnection = LocalPlayerConnection.current ?: return
     val transportState by playerConnection.uiState.transportState.collectAsState()
+    val canPause = com.mochyy.mochymusic.ui.screens.together.rememberRoomCanPause()
     val shapes = rememberTransportShapes(small = layout != FlagshipTransportLayout.THREE)
 
     val holdSpeed = remember(playerConnection) { HoldSpeed { playerConnection.player } }
@@ -111,11 +112,13 @@ fun FlagshipTransportRow(
     DisposableEffect(holdSpeed) { onDispose { holdSpeed.end() } }
 
     val onPlayPause: () -> Unit = {
-        if (transportState.playbackState == Player.STATE_ENDED) {
-            playerConnection.player.seekTo(0, 0)
-            playerConnection.player.playWhenReady = true
-        } else {
-            playerConnection.togglePlayPause()
+        if (canPause) {
+            if (transportState.playbackState == Player.STATE_ENDED) {
+                playerConnection.player.seekTo(0, 0)
+                playerConnection.player.playWhenReady = true
+            } else {
+                playerConnection.togglePlayPause()
+            }
         }
     }
     val ended = transportState.playbackState == Player.STATE_ENDED
@@ -143,7 +146,7 @@ fun FlagshipTransportRow(
                     )
                     PlayButton(
                         shapes = shapes, unit = unit, playing = transportState.isPlaying, ended = ended,
-                        circle = false, onClick = onPlayPause, touch = threeTouch, flight = flight,
+                        circle = false, enabled = canPause, onClick = onPlayPause, touch = threeTouch, flight = flight,
                     )
                     SkipButton(
                         shapes = shapes, unit = unit, backwards = false, flight = flight,
@@ -193,7 +196,7 @@ fun FlagshipTransportRow(
                     PlayButton(
                         shapes = shapes, unit = unit,
                         playing = transportState.isPlaying, ended = ended,
-                        circle = true, circleSize = circle, onClick = onPlayPause, touch = circle + playPad, flight = flight,
+                        circle = true, circleSize = circle, enabled = canPause, onClick = onPlayPause, touch = circle + playPad, flight = flight,
                     )
                     SkipButton(
                         shapes = shapes, unit = skipUnit, backwards = false, flight = flight,
@@ -268,6 +271,7 @@ private fun PlayButton(
     ended: Boolean,
     circle: Boolean,
     onClick: () -> Unit,
+    enabled: Boolean = true,
     circleSize: Dp = 0.dp,
     touch: Dp = ButtonTouch,
     flight: TransportFlight? = null,
@@ -287,8 +291,9 @@ private fun PlayButton(
                 val s = press()
                 scaleX = s
                 scaleY = s
+                alpha = if (enabled) 1f else 0.36f
             }
-            .clickable(interactionSource = source, indication = RemoteFocus) {
+            .clickable(enabled = enabled, interactionSource = source, indication = RemoteFocus) {
                 haptics.play(if (playing && !ended) HapticCue.PAUSE else HapticCue.PLAY)
                 onClick()
             }

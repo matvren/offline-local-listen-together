@@ -38,6 +38,8 @@ data class QueueItemData(
     /** Queued by the user with "Add to Queue" / "Play next" - the queue's Next in Queue section. */
     val isManual: Boolean = false,
     val metadata: com.mochyy.mochymusic.models.MediaMetadata? = null,
+    /** Who suggested this song in a Listen 2gather room, if anyone. */
+    val addedBy: String? = null,
 )
 
 @Immutable

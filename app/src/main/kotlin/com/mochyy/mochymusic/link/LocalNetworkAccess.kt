@@ -26,12 +26,13 @@ object LocalNetworkAccess {
 
 // asks once while wanted, and on a yes runs onGranted so whatever failed to advertise can try again
 @Composable
-fun AskForLocalNetwork(wanted: Boolean = true, onGranted: () -> Unit = {}) {
+fun AskForLocalNetwork(wanted: Boolean = true, onGranted: () -> Unit = {}, onDenied: () -> Unit = {}) {
     if (Build.VERSION.SDK_INT < 37) return
     val context = LocalContext.current
     val currentOnGranted by rememberUpdatedState(onGranted)
+    val currentOnDenied by rememberUpdatedState(onDenied)
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) currentOnGranted()
+        if (granted) currentOnGranted() else currentOnDenied()
     }
     var asked by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(wanted) {

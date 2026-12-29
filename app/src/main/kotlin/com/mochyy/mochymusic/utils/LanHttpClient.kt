@@ -8,6 +8,7 @@ import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.Inet4Address
 import java.net.Inet6Address
 import java.net.InetAddress
@@ -177,6 +178,41 @@ object LanHttpClient {
         expectedHostIp: String? = null,
         allowLoopback: Boolean = false,
         allowAddress: ((InetAddress) -> Boolean)? = null,
+    ): Response = send(
+        method = method, url = url, headers = headers, bodySize = body?.size?.toLong(),
+        connectTimeoutMs = connectTimeoutMs, readTimeoutMs = readTimeoutMs,
+        expectedHostIp = expectedHostIp, allowLoopback = allowLoopback, allowAddress = allowAddress,
+    ) { out -> if (body != null && body.isNotEmpty()) out.write(body) }
+
+    /** Same as [execute], but streams a body of [bodyLength] bytes without holding it all in memory. */
+    fun executeStream(
+        method: String,
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        bodyLength: Long,
+        connectTimeoutMs: Int = 4_000,
+        readTimeoutMs: Int = 30_000,
+        expectedHostIp: String? = null,
+        allowLoopback: Boolean = false,
+        allowAddress: ((InetAddress) -> Boolean)? = null,
+        writeBody: (OutputStream) -> Unit,
+    ): Response = send(
+        method = method, url = url, headers = headers, bodySize = bodyLength,
+        connectTimeoutMs = connectTimeoutMs, readTimeoutMs = readTimeoutMs,
+        expectedHostIp = expectedHostIp, allowLoopback = allowLoopback, allowAddress = allowAddress,
+    ) { out -> writeBody(out) }
+
+    private fun send(
+        method: String,
+        url: String,
+        headers: Map<String, String>,
+        bodySize: Long?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        expectedHostIp: String?,
+        allowLoopback: Boolean,
+        allowAddress: ((InetAddress) -> Boolean)?,
+        writeBody: (OutputStream) -> Unit,
     ): Response {
         val target = validateLanUrl(url, expectedHostIp = expectedHostIp, allowLoopback = allowLoopback, allowAddress = allowAddress)
         val socket = openSocket(target, connectTimeoutMs, readTimeoutMs)
@@ -197,14 +233,14 @@ object LanHttpClient {
                 if (name.equals("Content-Length", ignoreCase = true)) hasContentLength = true
                 requestHead.append(name).append(": ").append(value).append("\r\n")
             }
-            if (body != null && !hasContentLength) {
-                requestHead.append("Content-Length: ").append(body.size).append("\r\n")
+            if (bodySize != null && !hasContentLength) {
+                requestHead.append("Content-Length: ").append(bodySize).append("\r\n")
             }
             requestHead.append("\r\n")
 
             val out = socket.getOutputStream()
             out.write(requestHead.toString().toByteArray(Charsets.US_ASCII))
-            if (body != null && body.isNotEmpty()) out.write(body)
+            if (bodySize != null) writeBody(out)
             out.flush()
 
             val input = BufferedInputStream(socket.getInputStream(), 16 * 1024)

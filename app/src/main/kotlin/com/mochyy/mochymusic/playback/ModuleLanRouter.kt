@@ -21,7 +21,7 @@ class ModuleLanRouter(private val http: DataSource, private val lan: DataSource)
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val source = if (LanHttpDataSource.isModuleLanHttp(dataSpec.uri)) lan else http
+        val source = if (LanHttpDataSource.isModuleLanHttp(dataSpec.uri) || LanHttpDataSource.isRoomSongUrl(dataSpec.uri)) lan else http
         opened = source
         return source.open(dataSpec)
     }

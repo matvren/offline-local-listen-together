@@ -49,6 +49,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.media3.common.Player
 import com.mochyy.mochymusic.LocalPlayerConnection
+import androidx.compose.ui.platform.LocalContext
+import com.mochyy.mochymusic.di.SocialsEntryPoint
+import com.mochyy.mochymusic.together.Together
+import dagger.hilt.android.EntryPointAccessors
 import com.mochyy.mochymusic.R
 import com.mochyy.mochymusic.constants.PlayerHorizontalPadding
 import com.mochyy.mochymusic.extensions.togglePlayPause
@@ -121,7 +125,14 @@ fun PlayerTransportRow(
     val playerConnection = LocalPlayerConnection.current ?: return
     val transportState by playerConnection.uiState.transportState.collectAsState()
 
+    val context = LocalContext.current
+    val together = remember(context) { EntryPointAccessors.fromApplication(context.applicationContext, SocialsEntryPoint::class.java).together() }
+    val room by together.room.collectAsState()
+    val canPause = room?.let { if (it.isHost) true else it.allowPause } ?: true
+    // the same gate on the buttons of the player's other styles
+
     val holdSpeed = remember(playerConnection) { HoldSpeed { playerConnection.player } }
+
     // A hold that outlives the row (the player closed under the finger) still lets go.
     androidx.compose.runtime.DisposableEffect(holdSpeed) { onDispose { holdSpeed.end() } }
     val hold = remember(holdSpeed) {
@@ -147,13 +158,14 @@ fun PlayerTransportRow(
             isPlaying = transportState.isPlaying,
             canSkipPrevious = transportState.canSkipPrevious,
             canSkipNext = transportState.canSkipNext,
+            canPlayPause = canPause,
             onPrevious = playerConnection::seekToPrevious,
             onPlayPause = {
                 if (transportState.playbackState == Player.STATE_ENDED) {
                     playerConnection.player.seekTo(0, 0)
                     playerConnection.player.playWhenReady = true
                 } else {
-                    playerConnection.player.playWhenReady = !playerConnection.player.playWhenReady
+                    playerConnection.togglePlayPause()
                 }
             },
             onNext = playerConnection::seekToNext,
@@ -209,6 +221,7 @@ fun PlayerTransportRow(
                         playerConnection.togglePlayPause()
                     }
                 },
+                enabled = canPause,
                 tint = Color.White,
                 iconSize = iconSize,
                 flagshipGlyph = flagshipGlyph,

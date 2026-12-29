@@ -7,7 +7,9 @@ import coil3.request.ErrorResult
 import coil3.request.ImageResult
 import coil3.request.SuccessResult
 import com.mochyy.mochymusic.ui.utils.resize
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import timber.log.Timber
 import java.io.IOException
 
@@ -23,6 +25,18 @@ private val SavedCoverSizes = intArrayOf(DownloadedCoverPx, 544)
 // a cover from the web that fails on a dropped connection, a timeout or a busy server is asked for again, instead of leaving its tile blank until the row scrolls away
 object ImageRetry : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+        // a cover or avatar passed over an offline room comes from the host phone, not the internet;
+        // coil has already mapped the string model to a Uri here, so check its text form
+        val model = chain.request.data?.toString()
+        if (model != null && model.startsWith(com.mochyy.mochymusic.together.local.RoomSongs.ImagePrefix)) {
+            // the interceptor chain runs on the caller's thread (the main thread for AsyncImage), and Android refuses network on it
+            val bytes = withContext(Dispatchers.IO) { com.mochyy.mochymusic.together.local.RoomSongs.loadImage(model) }
+            if (bytes != null) {
+                val local = chain.request.newBuilder().data(bytes).memoryCacheKey(model).build()
+                return chain.withRequest(local).proceed()
+            }
+            Timber.tag("Covers").w("Room image %s could not be loaded from the host", model)
+        }
         var result = chain.proceed()
         if (!isFromWeb(chain.request.data)) return result
         if (result is ErrorResult) {

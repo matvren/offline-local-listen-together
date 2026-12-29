@@ -460,9 +460,9 @@ private fun runControl(
     // mochy's own sheet can't come up over the keyguard, android's can
     if (context.lockScreen && kind == ButtonKind.Output) return openSystemOutputs(android)
     when (kind) {
-        ButtonKind.PlayPause -> connection?.togglePlayPause()
-        ButtonKind.Play -> connection?.player?.play()
-        ButtonKind.Pause -> connection?.player?.pause()
+        ButtonKind.PlayPause -> if (connection?.service?.roomAllowPause?.value != false) connection?.togglePlayPause()
+        ButtonKind.Play -> if (connection?.service?.roomAllowPause?.value != false) connection?.player?.play()
+        ButtonKind.Pause -> if (connection?.service?.roomAllowPause?.value != false) connection?.player?.pause()
         ButtonKind.Previous -> connection?.seekToPrevious()
         ButtonKind.Next -> connection?.seekToNext()
         ButtonKind.Like -> connection?.toggleLike()

@@ -112,6 +112,8 @@ internal fun problemText(problem: RoomProblem): Int = when (problem) {
         "bad_password" -> R.string.together_bad_password
         "too_many_rooms" -> R.string.together_too_many
         "seat_taken" -> R.string.together_seat_taken
+        "queue_off" -> R.string.together_queue_off
+        "pause_off" -> R.string.together_pause_off
         else -> R.string.together_offline
     }
 }

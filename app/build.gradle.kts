@@ -34,8 +34,8 @@ extensions.configure<ApplicationExtension> {
         applicationId = "com.mochy.mochymusic"
         minSdk = 24
         targetSdk = 37
-        versionCode = 88
-        versionName = "10.6.7 build#1328"
+        versionCode = 1329
+        versionName = "10.6.7"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables.useSupportLibrary = true
@@ -257,7 +257,9 @@ extensions.configure<ApplicationExtension> {
         }
         debug {
             applicationIdSuffix = ".debug"
-            isDebuggable = true
+            // shipped test builds: not debuggable so ART uses the baseline profile, which runs as fast as release
+            isDebuggable = false
+            isProfileable = true
             signingConfig = signingConfigs.getByName("debug")
         }
 
